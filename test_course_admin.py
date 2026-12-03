@@ -72,6 +72,17 @@ def test_robot_lab_uses_design_course_access(setup):
     assert enrolled.get(base + 'unlisted.js').status_code == 404
 
 
+def test_motion_lab_uses_design_course_access(setup):
+    teacher, enrolled, _ = setup
+    other = register('motion-english', invitation(teacher, 'english'))
+    base = '/courses/design/robot-motion/'
+    assert client().get(base).status_code == 401
+    assert other.get(base + 'motion.js').status_code == 403
+    for asset in ('', 'motion.css', 'motion.js', 'gcode.js'):
+        assert enrolled.get(base + asset).status_code == 200
+    assert enrolled.get(base + 'unlisted.js').status_code == 404
+
+
 def test_course_authority_can_be_revoked_without_losing_ppt_evidence(setup):
     t,s,other=setup;uid=s.get('/api/me').json()['id']
     path=f'/api/teacher/students/{uid}/presentation/writing'

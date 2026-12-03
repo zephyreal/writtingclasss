@@ -155,7 +155,8 @@
   }
 
   class RobotScene3D {
-    constructor(canvas) {
+    constructor(canvas, workSurface = null) {
+      this.workSurface = workSurface;
       this.canvas=canvas;
       this.graphics=new window.RobotGeometry(canvas);
       this.view='perspective';
@@ -218,6 +219,13 @@
       camera.distance=this.fitDistance/this.zoom;
       g.begin(w,h,camera);
       bench(g);
+      if (this.workSurface) this.workSurface(g);
+      else this.drawGame(g,w);
+      manipulator(g,this.hand,this.opening,this.holding);
+      g.finish();
+    }
+
+    drawGame(g,w) {
       playingSurface(g,w);
       hopper(g,this.loaded);
       for(let r=0;r<N;r++) for(let c=0;c<N;c++) {
@@ -235,8 +243,6 @@
           g.line(rim(i),rim(i+1),'#b95124',2);
         }
       }
-      manipulator(g,this.hand,this.opening,this.holding);
-      g.finish();
     }
 
     cancel() {

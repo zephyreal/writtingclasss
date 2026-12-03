@@ -1,0 +1,5 @@
+#plan {width:100%;display:block;aspect-ratio:11/8}
+.readouts,.key,.buttons{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
+.readouts,.key{padding:.8rem 1.15rem}.readouts{background:#edf4f1;font:1rem Consolas,monospace}.readouts b{min-width:5.3rem}.readouts output{color:#095d50}
+.key{font-size:.9rem;color:#4d6067}.program{padding:1.2rem}.program p,.program dd{line-height:1.65}.program label{display:block;margin:1rem 0 .4rem;font-weight:650}
+textarea{width:100%;resize:vertical;min-height:9rem;background:#1c303c;color:#e2f5ed;border:0;border-radius:9px;padding:.85rem;font:1rem/1.6 Consolas,monospace;tab-size:2}select{font:inherit;padding:.32rem}.program #status{margin:.7rem 0;color:#32564c;min-height:1.7rem}.program #status.error{color:#9d341c}.program dt{font-family:Consolas,monospace;color:#284d45}.program dd{margin:0 0 .6rem}.program details{margin-bottom:0}.buttons{gap:.45rem}#state{font-size:.93rem;color:#346357}
