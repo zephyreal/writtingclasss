@@ -292,6 +292,27 @@ def gomoku_asset(asset:str,u=Depends(current)):
     media='application/javascript' if asset.endswith('.js') else 'application/octet-stream' if asset.endswith('.onnx') else 'text/html' if asset.endswith('.html') else 'text/plain'
     return FileResponse(path,media_type=media,headers={'Cache-Control':'private, max-age=300'})
 
+ROBOT_LAB_ROOT = ROOT / 'course_assets' / 'robot-gomoku'
+ROBOT_LAB_FILES = {
+    'index.html': 'text/html',
+    'lab.css': 'text/css',
+    'lab.js': 'text/javascript',
+    'scene.js': 'text/javascript',
+    'geometry.js': 'text/javascript',
+    'scene3d.js': 'text/javascript',
+    'lessons.js': 'text/javascript',
+}
+
+@app.get('/courses/design/robot-gomoku/')
+@app.get('/courses/design/robot-gomoku/{asset}')
+def robot_lab_asset(asset: str = 'index.html', u=Depends(current)):
+    if asset not in ROBOT_LAB_FILES:
+        raise HTTPException(404, '实验室资源不存在')
+    path = ROBOT_LAB_ROOT / asset
+    if not path.is_file():
+        raise HTTPException(503, '实验室资源尚未安装，请联系教师')
+    return FileResponse(path, media_type=ROBOT_LAB_FILES[asset], headers={'Cache-Control': 'private, no-store'})
+
 @app.get('/api/chapters')
 def chapters(u=Depends(current)):
     with db() as c:

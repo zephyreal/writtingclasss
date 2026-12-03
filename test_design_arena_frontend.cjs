@@ -11,6 +11,7 @@ vm.runInContext("user={id:3,role:'student'};api=async p=>p==='/arena/competition
 (async()=>{
  ctx.competition.config.submission='function-v1';
  let functionView=await vm.runInContext('views.arena()',ctx);
+ assert(functionView.html.includes('href="/courses/design/robot-gomoku/"'));
  assert(functionView.html.includes('choose_move')&&functionView.html.includes('900KB')&&!functionView.html.includes('name="source"'));
  delete ctx.competition.config.submission;
  let view=await vm.runInContext('views.arena()',ctx);
@@ -58,5 +59,8 @@ vm.runInContext("user={id:3,role:'student'};api=async p=>p==='/arena/competition
  vm.runInContext("arenaQueueFilter='all';arenaApplyFilter();arenaStopPolling()",ctx);assert(queue.every(r=>!r.hidden));
  ctx.data={...ctx.data,competition:{...ctx.competition,config:{...ctx.competition.config,engine:'gomoku-deity-v1',deity_sha:'d'.repeat(64),simulations:150}}};
  view=await vm.runInContext('views.arena()',ctx);assert(view.html.includes('严格VCF')&&view.html.includes('150次搜索')&&view.html.includes('d'.repeat(64))&&!view.html.includes('比赛采用固定MCTS v1'));
+ vm.runInContext("api=async()=>({competitions:[]})",ctx);
+ const emptyView=await vm.runInContext('views.arena()',ctx);
+ assert(emptyView.html.includes('href="/courses/design/robot-gomoku/"'));
  console.log('Model arena: upload bounds, safe rendering, worker readiness, private roles, replay stepping and late-response privacy passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

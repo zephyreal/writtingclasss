@@ -41,7 +41,7 @@ function renderNavigation(){
  const writingItems=user.role==='teacher'?[...menu,['writingWorklist','▦','班级交付清单'],['students','♙','学生管理'],['review','✓','作业批改'],['access','♧','注册与额度'],['settings','⚙','AI 接口设置'],['usage','▦','AI 用量记录']]:menu;
  const course=COURSES.find(c=>c.id===activeCourse);
  const englishItems=[['english','◉','话题对话'],['englishHistory','▤','记录与成绩'],['englishProfile','◎','英语画像'],...(user.role==='teacher'?[['englishReview','✓','口语评价与成绩'],['englishStudents','♙','英语练习档案'],['englishSettings','⚙','实时语音设置']]:[])];
- const items=[['portal','⌂','全部课程'],...(activeCourse==='writing'?writingItems:activeCourse==='english'?englishItems:activeCourse==='design'?[['design','▤','教学试玩'],['arena','♟','五子棋算法竞赛'],...(user.role==='teacher'?[['students','♙','学生管理'],['access','♧','注册与邀请码']]:[])]:course?[[activeCourse==='design'?'design':'placeholder','▤','课程首页']]:[])];
+ const items=[['portal','⌂','全部课程'],...(activeCourse==='writing'?writingItems:activeCourse==='english'?englishItems:activeCourse==='design'?[['design','▤','教学试玩'],['arena','♟','五子棋算法竞赛'],['robotLab','⚙','五子棋机器人实验室'],...(user.role==='teacher'?[['students','♙','学生管理'],['access','♧','注册与邀请码']]:[])]:course?[[activeCourse==='design'?'design':'placeholder','▤','课程首页']]:[])];
  if(course){
   if(user.role==='teacher'&&!items.some(x=>x[0]==='students'))items.push(['students','♙','学生管理']);
   if(user.role==='teacher'&&!items.some(x=>x[0]==='access'))items.push(['access','♧','注册与邀请码']);
@@ -73,6 +73,11 @@ async function boot(){
 function heading(title,desc,extra=''){return `<div class="page-heading"><div><h2>${title}</h2><p>${desc}</p></div>${extra}</div>`}
 async function show(id){if(guestMode)return showGuestPage(id);if(typeof englishCleanup==='function')englishCleanup();page=id;const version=++renderVersion;$('#nav').querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.page===id));const navItem=$('#nav [data-page="'+id+'"]');const title=navItem?navItem.textContent.trim().slice(1).trim():'课程首页';$('#breadcrumb').textContent=(activeCourse?COURSES.find(c=>c.id===activeCourse).title+' / ':'')+title;$('#content').innerHTML='<div class="loading">正在整理你的学习空间…</div>';try{let result=await views[id]();if(version!==renderVersion)return;$('#content').innerHTML=result.html;result.bind?.()}catch(e){if(version===renderVersion)$('#content').innerHTML=`<div class="empty">${esc(e.message)}<br><button id="retry">重试</button></div>`;$('#retry')?.addEventListener('click',()=>show(id))}}
 const views={};
+const robotLabUrl='/courses/design/robot-gomoku/';
+views.robotLab=async()=>({
+ html:`<div class="robot-lab-toolbar"><a href="${robotLabUrl}" target="_blank" rel="noopener">在新窗口打开实验室</a></div>
+ <iframe class="robot-lab-frame" src="${robotLabUrl}" title="五子棋机器人实验室"></iframe>`
+});
 views.portal=async()=>{
  const courses=await api('/courses');
  return {html:heading('我的课程','选择课程，开启今天的学习与实践。')+`<div class="portal-banner"><div><span class="eyebrow">LEARN · CREATE · PRACTICE</span><h2>${esc(user.name)}，欢迎来到智学工坊。</h2><p>从论文表达，到工程实践。用同一个账号，连接每门课程的学习。</p></div><span class="portal-symbol" aria-hidden="true">✳</span></div><div class="course-grid">${courses.map(c=>{const meta=COURSES.find(m=>m.id===c.id);return `<article class="course-tile course-${esc(c.id)}"><div class="card-top"><span class="course-icon" aria-hidden="true">${meta?.icon||'▤'}</span><span class="badge ${c.state==='planned'?'warn':''}">${esc(c.label)}</span></div><span class="eyebrow">${esc(c.subtitle)}</span><h3>${esc(c.title)}</h3><p>${esc(c.description)}</p><button class="${c.state==='open'?'primary':''}" data-open-course="${esc(c.id)}">${c.enrolled===false?'输入邀请码加入':c.state==='open'?'进入课程 →':'查看课程位置 →'}</button></article>`}).join('')}</div>`,bind(){document.querySelectorAll('[data-open-course]').forEach(b=>b.onclick=()=>{const c=courses.find(x=>x.id===b.dataset.openCourse);if(c?.enrolled===false&&typeof openJoinCourse==='function')openJoinCourse(c.id);else selectCourse(b.dataset.openCourse)})}};
