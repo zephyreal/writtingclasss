@@ -53,6 +53,25 @@ def test_invitation_grants_one_course_and_backend_enforces_scope(setup):
     assert t.get('/api/chapters').status_code==200
 
 
+def test_robot_lab_uses_design_course_access(setup):
+    t, enrolled, _ = setup
+    guest = client()
+    other = register('robot-english', invitation(t, 'english'))
+    base = '/courses/design/robot-gomoku/'
+    html = t.get(base)
+    assert html.status_code == 200
+    for asset in ('', 'lab.css', 'scene.js', 'geometry.js', 'scene3d.js', 'lessons.js', 'lab.js'):
+        assert guest.get(base + asset).status_code == 401
+        assert other.get(base + asset).status_code == 403
+        result = enrolled.get(base + asset)
+        assert result.status_code == 200
+        assert 'no-store' in result.headers['cache-control']
+        if asset.endswith('.js'):
+            assert result.headers['content-type'].startswith('text/javascript')
+            assert f'src="{asset}"' in html.text
+    assert enrolled.get(base + 'unlisted.js').status_code == 404
+
+
 def test_course_authority_can_be_revoked_without_losing_ppt_evidence(setup):
     t,s,other=setup;uid=s.get('/api/me').json()['id']
     path=f'/api/teacher/students/{uid}/presentation/writing'

@@ -35,6 +35,8 @@ jobs:
           node test_course_admin_frontend.cjs
           node test_writing_studio_frontend.cjs
           node test_design_arena_frontend.cjs
+          node test_robot_gomoku.cjs
+          node test_robot_scene_frontend.cjs
           bash -n install.sh
           bash -n upgrade.sh
           bash -n enable-english-voice.sh

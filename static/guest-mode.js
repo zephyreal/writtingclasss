@@ -4,7 +4,7 @@ const GUEST_PAGES={
  writing:[['overview','学习概览'],['course','课程课件'],['practice','写作练习'],['assignments','课程作业'],['grades','学习成绩'],['profile','学习档案'],['messages','学生留言']],
  english:[['english','话题对话'],['englishHistory','记录与成绩'],['englishProfile','英语画像'],['messages','学生留言']],
  equipment:[['placeholder','课程介绍'],['messages','学生留言']],
- design:[['design','课程介绍'],['arena','五子棋算法竞赛'],['vehicle','无人车竞赛'],['messages','学生留言']]
+ design:[['design','课程介绍'],['arena','五子棋算法竞赛'],['robotLab','五子棋机器人实验室'],['vehicle','无人车竞赛'],['messages','学生留言']]
 };
 const GUEST_FEATURES={
  overview:['学术论文写作','把论文写作拆成可练习、可反馈的步骤。',['阅读课程资料','完成短题练习','提交论文并逐轮修改'],'进入学习'],
@@ -19,6 +19,7 @@ const GUEST_FEATURES={
  placeholder:['智能装备基础','课程内容正在建设中。已加入课程的学生可使用课程留言与教师交流。',['了解课程安排','关注教师发布内容','在课程留言中提问'],'登录查看课程'],
  design:['智能制造课程设计','从五子棋与无人车案例学习智能决策。学生在自己电脑上改进核心函数，上传后等待评测。',['下载示例并理解函数接口','本地修改、测试核心算法','上传核心代码，等待评测与回放'],'进入课程'],
  arena:['五子棋算法竞赛','编写落子决策核心函数，由平台在统一规则下评测。无需上传整个工程。',['学习棋盘输入与落子输出','在本地改进核心函数','上传代码，查看评测结果与棋谱'],'上传五子棋代码'],
+ robotLab:['五子棋机器人实验室','补全一行代码，驱动三维工作台上的机械臂。',['旋转视角，观察棋盘与棋仓','补全开局、进攻或防守策略','运行程序，观察夹爪取子并落到目标交点'],'打开机器人实验室'],
  vehicle:['无人车竞赛','在统一车辆模型与地图下优化控制函数，与教师基线比较。',['学习状态输入与控制量输出','在本地优化循迹与速度控制','上传核心代码，排队计算并查看回放'],'上传无人车代码'],
  messages:['学生留言','在课程内提问、交流和查看教师回复。游客仅显示示例，不展示真实师生留言。',['进入已加入的课程','发布与课程相关的问题','查看回复或继续讨论'],'发布留言']
 };
@@ -53,6 +54,7 @@ function selectGuestCourse(cid,target){
  showGuestPage(target||GUEST_PAGES[activeCourse]?.[0][0]||'portal');
 }
 function guestIllustration(id){
+ if(id==='robotLab')return '<div class="guest-example"><h3>第一步：找到棋盘中心</h3><p>15 × 15 棋盘的行列都从 0 开始计数。试着在 <code>return (7, __)</code> 中填入中心列号。</p><p>登录并加入智能制造课程设计后，可在虚拟棋盘上运行这一步。</p></div>';
  if(id==='practice')return '<div class="guest-example"><span class="badge">题目示例 · 不计分</span><h3>判断：结论应回应引言提出的研究问题。</h3><div class="actions"><button data-guest-login>A　正确</button><button data-guest-login>B　错误</button></div><p class="small muted">登录后开始正式练习；作答时限由教师设置。</p></div>';
  if(id==='messages')return '<div class="guest-example"><span class="badge">虚构留言示例</span><p><b>示例学生：</b>第一次参加课程，应从哪里开始？</p><p><b>示例教师：</b>先阅读课程说明，再按照任务步骤完成练习；遇到问题可以在这里提问。</p></div>';
  if(id==='arena')return '<div class="guest-example"><span class="badge">评测流程示意 · 非真实成绩</span><div class="guest-stages"><span>核心函数</span><span>排队评测</span><span>对局结果</span><span>棋谱复盘</span></div><p>输入棋盘状态 → 函数决定落子位置。排行榜与个人评测记录在登录后查看。</p></div>';

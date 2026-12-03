@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>五子棋机器人实验室 · 智学工坊</title>
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="lessons.js"></script>
+  <script defer src="scene.js"></script>
+  <script defer src="geometry.js"></script>
+  <script defer src="scene3d.js"></script>
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>智学工坊</div>
+    <span class="course-name">智能制造课程设计</span>
+    <button type="button" class="help-button" id="open-help"><span aria-hidden="true">?</span> 实验说明</button>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><h1>五子棋机器人实验室</h1><p>补全落子策略，观察机械臂从棋仓取子，再把棋子放到你选的交点。</p></div>
+      <nav class="mode-switch" aria-label="实验模式">
+        <button type="button" id="practice-tab" aria-pressed="true">编程练习</button>
+        <button type="button" id="match-tab" aria-pressed="false">人机对弈</button>
+      </nav>
+    </div>
+    <div class="workspace">
+      <section class="card scene-card" aria-labelledby="scene-title">
+        <header class="card-top"><h2 id="scene-title">仿真工作台</h2><span class="machine-state" id="machine-state">机械臂待命</span></header>
+        <div class="stage">
+          <canvas id="spatial-scene" width="880" height="640" role="img" aria-label="三维机械臂、供料仓与十五行十五列棋盘，拖动可旋转视角"></canvas>
+          <svg hidden xmlns="http://www.w3.org/2000/svg" id="scene" role="img" aria-label="机械臂与十五行十五列五子棋棋盘"></svg>
+          <div id="camera-controls" class="camera-controls" role="group" aria-label="三维观察视角">
+            <button type="button" id="perspective-view" aria-pressed="true">立体</button>
+            <button type="button" id="top-view" aria-pressed="false">俯视</button>
+            <button type="button" id="zoom-out" aria-label="缩小场景" title="缩小">−</button>
+            <button type="button" id="zoom-in" aria-label="放大场景" title="放大">＋</button>
+          </div>
+          <p id="view-tip" class="view-tip">拖动旋转视角</p>
+        </div>
+        <div class="scene-info"><div class="legend"><span><i class="dot black"></i>机器人</span><span><i class="dot white"></i>对手</span></div><span class="coords" id="coordinates">落点 (—, —)</span></div>
+        <div class="flow" aria-label="机器人动作">
+          <div data-step="1"><span class="step-icon">01</span><span><b>拾取</b><small>从棋仓夹起黑子</small></span></div>
+          <div data-step="2"><span class="step-icon">02</span><span><b>决策</b><small>读取策略并定位</small></span></div>
+          <div data-step="3"><span class="step-icon">03</span><span><b>落子</b><small>放下棋子并归位</small></span></div>
+        </div>
+      </section>
+      <section class="card control" id="practice-panel" aria-labelledby="practice-title">
+        <header class="card-top"><h2 id="practice-title">策略练习</h2><span class="count" id="progress">已完成 0 / 3</span></header>
+        <div class="control-body">
+          <nav id="lesson-nav" class="lesson-nav" aria-label="练习关卡"></nav>
+          <h3 id="lesson-title"></h3><p class="goal" id="lesson-goal"></p>
+          <form id="code-form" autocomplete="off">
+            <div class="editor">
+              <div class="editor-bar"><b>agent.py</b><span>Python</span></div>
+              <div id="code-lines" class="code-lines"></div>
+            </div>
+            <details id="hint"><summary>查看填空提示</summary><p id="hint-text"></p></details>
+            <div class="actions"><button id="run" type="submit" class="primary"><span aria-hidden="true">▶</span> 运行机器人</button><button id="reset" type="button">复位</button></div>
+          </form>
+          <p class="feedback" id="feedback" role="status"></p>
+          <button class="next" id="next" type="button" hidden>下一关</button>
+        </div>
+      </section>
+      <section class="card control" id="match-panel" hidden aria-labelledby="match-title">
+        <header class="card-top"><h2 id="match-title">人机对弈</h2><span class="count" id="move-count">第 0 手</span></header>
+        <div class="control-body">
+          <h3>你执白棋</h3><p class="goal" id="match-strategy"></p>
+          <p class="feedback" id="match-status" role="status"></p>
+          <form id="move-form">
+            <fieldset id="move-fields"><legend>点击棋盘交点，或输入行列</legend>
+              <div class="move-inputs"><label>行<input id="move-row" type="number" min="0" max="14" step="1" required></label><label>列<input id="move-col" type="number" min="0" max="14" step="1" required></label></div>
+              <button type="submit" class="primary">放下白子</button>
+            </fieldset>
+          </form>
+          <div class="actions"><button type="button" id="new-game">重新开局</button><button type="button" id="download" hidden>下载我的 agent.py</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <dialog id="help"><form method="dialog"><h2>实验说明</h2>
+    <p>机器人执黑。拖动三维工作台可以环绕观察机械臂，点击「俯视」可对照坐标。在俯视图中，左上角是 (0, 0)，行向下增加，列向右增加。</p>
+    <p>在「编程练习」中，点代码里的空格填写数字，再运行机器人。你可以重试任意一关，或展开提示检查思路。</p>
+    <p>在「人机对弈」中，黑白轮流落子。横、竖或斜向连续五子及以上获胜。完成三关后，对弈使用你的策略。练习进度保存在当前页面，离开前可在对弈面板下载自己的 agent.py。</p>
+    <button class="primary">返回工作台</button>
+  </form></dialog>
+</body>
+</html>
