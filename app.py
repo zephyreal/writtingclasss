@@ -313,6 +313,15 @@ def robot_lab_asset(asset: str = 'index.html', u=Depends(current)):
         raise HTTPException(503, '实验室资源尚未安装，请联系教师')
     return FileResponse(path, media_type=ROBOT_LAB_FILES[asset], headers={'Cache-Control': 'private, no-store'})
 
+
+@app.get('/courses/design/robot-motion/')
+@app.get('/courses/design/robot-motion/{asset}')
+def robot_motion_asset(asset: str = 'index.html', u=Depends(current)):
+    if asset not in {'index.html', 'motion.css', 'gcode.js', 'motion.js'}:
+        raise HTTPException(404, '仿真资源不存在')
+    return FileResponse(ROOT / 'course_assets' / 'robot-motion' / asset,
+                        headers={'Cache-Control': 'private, no-store'})
+
 @app.get('/api/chapters')
 def chapters(u=Depends(current)):
     with db() as c:

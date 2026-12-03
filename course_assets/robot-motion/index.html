@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>机械臂运动控制 · 智学工坊</title>
+<link rel="stylesheet" href="../robot-gomoku/lab.css"><link rel="stylesheet" href="motion.css">
+<script defer src="../robot-gomoku/geometry.js"></script><script defer src="../robot-gomoku/scene3d.js"></script><script defer src="gcode.js"></script><script defer src="motion.js"></script></head>
+<body><header class="mast"><div class="brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>智学工坊</div><span class="course-name">智能制造课程设计</span></header>
+<main><div class="page-heading"><div><h1>机械臂运动控制</h1><p>编写 G 代码，控制夹爪末端在三维空间中的位置、速度和路径。</p></div></div>
+<div class="workspace"><section class="card"><div class="card-top"><h2>运动工作台</h2><span id="state">就绪</span></div>
+<div class="stage"><canvas id="spatial-scene" aria-label="机械臂三维运动工作台"></canvas><canvas hidden id="plan" aria-label="工作台 XY 俯视轨迹"></canvas>
+<div class="camera-controls" id="camera"><button id="iso" aria-pressed="true">立体</button><button id="top" aria-pressed="false">俯视</button></div></div>
+<div class="readouts" aria-label="夹爪末端坐标"><b>X <output id="x">0</output></b><b>Y <output id="y">0</output></b><b>Z <output id="z">20</output></b><span>mm</span></div>
+<div class="key"><span>橙线 · 已走轨迹</span><span>灰线 · 计划路径</span></div></section>
+<section class="card"><div class="card-top"><h2>运动程序</h2><select id="lesson" aria-label="练习选择"><option>定点移动</option><option>绘制方形</option><option>抬升与下降</option></select></div>
+<div class="program"><p id="task"></p><label for="code">G 代码</label><textarea id="code" rows="9" spellcheck="false" maxlength="12000"></textarea>
+<p id="status" role="status"></p><div class="buttons"><button class="primary" id="run">运行</button><button id="step">单步</button><button id="pause" disabled>暂停</button><button id="reset">复位</button></div>
+<details><summary>指令与坐标说明</summary><p>初始位置 (0, 0, 20)。X、Y 沿台面取 0～120，Z 向上取 0～80，单位为毫米。每行写一条运动，省略的轴保持原值。</p><dl><dt>G0 X40</dt><dd>以本实验的快速定位速度移到 X40。</dd><dt>G1 Y60 F1200</dt><dd>沿直线移动。F 指定每分钟移动的毫米数，后续 G1 沿用这个速度。</dd><dt>G90 / G91</dt><dd>绝对坐标 / 相对当前位置的位移。默认 G90。</dd><dt>G21</dt><dd>使用毫米。分号后的内容是注释。</dd></dl><p>单步每次完成一条移动。暂停后可继续或单步。复位会保留代码并将机械臂送回初始位置。</p></details>
+</div></section></div></main></body></html>
