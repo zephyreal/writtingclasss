@@ -112,7 +112,9 @@ def test_text_retry_api_and_limits(setup,monkeypatch,tmp_path):
     def prepared(path):
         yield {'text':TEXT,'pages':[{'image_path':str(image),'text':TEXT}],'warnings':[],'complete':True}
     monkeypatch.setattr(a,'prepare_document',prepared)
-    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'test','base_url':'https://example.invalid'})
+    # This test drives both rounds synchronously. Do not race the queue worker
+    # against the simulated page limit when the second document is uploaded.
+    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'test','base_url':'https://example.invalid','auto_review':False})
     monkeypatch.setattr(a,'ai_call',ORIGINAL_AI_CALL)
     client=a.httpx.Client
     sent=[]
