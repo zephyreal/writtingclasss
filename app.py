@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, HTM
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import httpx
-from review_pipeline import AIRequestError, AIResponseError
+from review_pipeline import AIRequestError, AIResponseError, DocumentLimit, preflight, return_oversize
 from review_pipeline import prepare_document, normalize_formal, normalize_score, return_reason, FORMAL_PROMPT, SCORING_PROMPT, DEFAULT_STANDARD
 from paper_queue import ReviewQueue, BUSY, BJT, next_daily, peak, DeferReview, DailyQuotaExceeded
 import writing_workflow
@@ -611,6 +611,7 @@ async def submit(assignment_id:int=Form(...),file:UploadFile=File(...),u=Depends
         # Returned submissions may be revised after the original deadline.
         if not (old and old['returned']) and a['deadline'] and datetime.now()>datetime.fromisoformat(a['deadline']):raise HTTPException(400,'已超过作业截止时间')
     path,name=await save_upload(file,{'.docx','.pdf'},LIMIT)
+    excess=await preflight(path)
     cfg=ai_settings();auto=bool(cfg.get('key') and cfg.get('model') and cfg.get('auto_review',True))
     try:
         with db() as c:
@@ -628,13 +629,16 @@ async def submit(assignment_id:int=Form(...),file:UploadFile=File(...),u=Depends
                 # usage records must not point at a different student's new upload.
                 sid=c.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM submissions UNION ALL SELECT COALESCE(MAX(CAST(target AS INTEGER)),0) value FROM audit WHERE action='student-delete-submission')").fetchone()[0]
                 c.execute('INSERT INTO submissions(id,assignment_id,user_id,path,filename,created,status) VALUES(?,?,?,?,?,?,?)',(sid,assignment_id,u['id'],path,name,now(),status))
+            if excess:
+                return_oversize(c,sid,path,excess,now())
+                auto=False
     except Exception:
         Path(path).unlink(missing_ok=True);raise
     if auto:
         due=next_daily(cfg.get('review_time','00:30')) if cfg.get('review_mode')=='scheduled' else None
         try:REVIEW_QUEUE.enqueue(sid,run_at=due)
         except HTTPException:auto=False
-    return {'ok':True,'auto_review':auto}
+    return {'ok':True,'auto_review':auto,'returned':bool(excess),'return_reason':excess}
 @app.delete('/api/submissions/{sid}')
 def delete_submission(sid:int,u=Depends(current)):
     if u['role']!='student':raise HTTPException(403,'请使用学生账号删除自己的未批改作业')
@@ -863,6 +867,8 @@ def run_review(sid):
             if auto:c.execute('UPDATE submissions SET returned=1,return_reason=?,returned_at=?,published=0 WHERE id=?',(return_reason(formal),now(),sid))
         audit(s['user_id'],'auto-formal-return' if auto else 'formal-check',sid)
         return True
+    except DocumentLimit as exc:
+        with db() as c:return return_oversize(c,sid,s['path'],str(exc),now())
     except (DeferReview,DailyQuotaExceeded):raise
     except Exception as e:
         message=str(e) if isinstance(e,ValueError) else '文档解析或网络请求失败，请教师复核'

@@ -350,13 +350,13 @@ def test_real_pdf_and_docx_rendering(tmp_path):
             assert result['page_count']>=1 and result['word_rendered'] and result['warnings']
             assert '激光焊接' in result['text']
 
-def test_long_pdf_routes_to_manual(tmp_path):
+def test_long_pdf_reports_actual_length(tmp_path):
     import pymupdf
     from review_pipeline import prepare_document
     path=tmp_path/'long.pdf';d=pymupdf.open()
     for _ in range(21):d.new_page()
     d.save(path);d.close()
-    with pytest.raises(ValueError,match='人工'):
+    with pytest.raises(ValueError,match='21 页'):
         with prepare_document(path):pass
 
 def test_multimodal_payload_usage_and_local_cache(monkeypatch,tmp_path):

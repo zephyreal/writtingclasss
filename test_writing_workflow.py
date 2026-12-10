@@ -112,7 +112,9 @@ def test_text_retry_api_and_limits(setup,monkeypatch,tmp_path):
     def prepared(path):
         yield {'text':TEXT,'pages':[{'image_path':str(image),'text':TEXT}],'warnings':[],'complete':True}
     monkeypatch.setattr(a,'prepare_document',prepared)
-    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'test','base_url':'https://example.invalid'})
+    # This test drives both rounds synchronously. Do not race the queue worker
+    # against the simulated page limit when the second document is uploaded.
+    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'test','base_url':'https://example.invalid','auto_review':False})
     monkeypatch.setattr(a,'ai_call',ORIGINAL_AI_CALL)
     client=a.httpx.Client
     sent=[]
@@ -129,7 +131,7 @@ def test_text_retry_api_and_limits(setup,monkeypatch,tmp_path):
     assert upload(s,aid,2).status_code==200
     def too_long(path):raise w.DocumentLimit()
     monkeypatch.setattr(a,'prepare_document',too_long)
-    assert not a.run_review(sid) and len(sent)==2
+    assert a.run_review(sid) and len(sent)==2 and detail(s,aid)['returned']
     assert detail(s,aid)['can_replace']
 
 @pytest.mark.parametrize('status,attempts',[(401,1),(429,1),(503,2)])
@@ -335,6 +337,69 @@ def test_quota_exhaustion_defers_paper_job(setup):
         job=c.execute('SELECT * FROM paper_review_jobs WHERE id=?',(jid,)).fetchone()
         assert job['state']=='pending' and job['run_at']==3000
     assert not q.run_one(stamp=2000)
+
+def test_batch_confirm_skips_handled_and_duplicate_issues(setup):
+    t,s,other,aid,calls=setup
+    ids=[]
+    for client in (s,other):
+        assert upload(client,aid,1).status_code==200
+        d=detail(client,aid);ids.append(d['rounds'][0]['id'])
+        assert a.run_review(d['submission_id'])
+    url='/api/teacher/writing/issues/confirm'
+    items=[{'round_id':rid,'issue_id':'r1-i2'} for rid in ids]
+    data={'items':items+[items[0],{'round_id':ids[0],'issue_id':'r1-i1'}],'reason':'已对照原文核验，建议有效。'}
+    assert s.post(url,json=data).status_code==403
+    assert t.post(url,json={**data,'reason':'     '}).status_code==400
+    assert t.post(url,json=data).json()=={'confirmed':2,'skipped':1}
+    assert not t.get('/api/teacher/writing/issues').json()['issues']
+    assert t.post(f'/api/teacher/writing/rounds/{ids[0]}/issue-review',json={
+        'issue_id':'r1-i2','decision':'dismissed','reason':'再次核对后予以驳回'}).status_code==200
+    assert t.post(url,json=data).json()=={'confirmed':0,'skipped':3}
+    assert detail(s,aid)['rounds'][0]['review']['issues'][1]['dismissed']
+    assert detail(other,aid)['rounds'][0]['review']['issues'][1]['teacher_review']['reason']==data['reason']
+    with a.db() as c:
+        assert c.execute("SELECT count(*) FROM writing_issue_review_events WHERE decision='confirmed'").fetchone()[0]==2
+        assert c.execute("SELECT count(*) FROM audit WHERE action='writing-issue-confirmed'").fetchone()[0]==2
+
+def test_length_return_at_upload_and_same_round_replacement(setup,monkeypatch):
+    import pymupdf
+    from docx import Document
+    t,s,other,aid,calls=setup
+    url=f'/api/writing/assignments/{aid}/submit'
+    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'mock','auto_review':True})
+    queued=[]
+    monkeypatch.setattr(a.REVIEW_QUEUE,'enqueue',lambda sid,**kw:queued.append(sid))
+    with pymupdf.open() as pdf:
+        for _ in range(21):pdf.new_page()
+        result=s.post(url,data={'round_no':1},files={'file':('long.pdf',pdf.tobytes())}).json()
+        assert result['returned'] and not result['auto_review'] and '21 页' in result['return_reason']
+        pdf.delete_page(20)
+        valid=pdf.tobytes()
+    first=detail(s,aid)
+    assert first['returned'] and first['can_replace'] and not first['can_submit'] and not queued
+    rid=first['rounds'][0]['id']
+    docx=Document();docx.add_paragraph('文'*60001);out=io.BytesIO();docx.save(out)
+    result=s.post(url,data={'round_no':1,'replace':'true'},files={'file':('long.docx',out.getvalue())}).json()
+    assert result['returned'] and '60001 字符' in result['return_reason'] and not calls and not queued
+    result=s.post(url,data={'round_no':1,'replace':'true'},files={'file':('ok.pdf',valid)}).json()
+    assert result['auto_review'] and queued==[first['submission_id']]
+    current=detail(s,aid)
+    assert not current['returned'] and not current['return_reason'] and current['rounds'][0]['id']==rid
+    assert len(current['rounds'])==1
+
+def test_character_limit_exact_boundary(tmp_path):
+    from docx import Document
+    from review_pipeline import word_body,check_limits,measure_upload
+    path=tmp_path/'boundary.docx'
+    docx=Document();docx.add_paragraph('文'*59999);docx.add_table(rows=1,cols=1).cell(0,0).text='字'
+    docx.save(path)
+    assert word_body(path)[1]==60000
+    check_limits(20,60000)
+    with pytest.raises(w.DocumentLimit):check_limits(20,60001)
+    docx=Document()
+    for _ in range(20):docx.add_page_break()
+    docx.add_paragraph('最后一页');docx.save(path)
+    assert '21 页' in measure_upload(path)
 
 def test_teacher_confirm_dismiss_preserves_ai_and_audit(setup):
     t,s,other,aid,calls=setup
