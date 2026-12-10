@@ -4,6 +4,16 @@ from contextlib import contextmanager
 from pathlib import Path
 
 MAX_PAGES=20
+
+class AIRequestError(ValueError):
+    def __init__(self,status):
+        self.status=status
+        super().__init__(f'AI服务返回 HTTP {status}，请检查接口、视觉模型或余额')
+
+class AIResponseError(ValueError):pass
+
+class DocumentLimit(ValueError):pass
+
 DEFAULT_STANDARD='''以本次作业要求为准；部分章节练习不要求完整论文结构。检查：
 1. 要求的标题、摘要、关键词、章节及参考文献是否具备，标题层级和编号是否一致。
 2. 图表是否有编号和有效图题/表题，正文是否有对应引用；坐标轴、物理量和单位、图例与子图标识是否完整可读。
@@ -38,7 +48,7 @@ def prepare_document(path):
             if document.needs_pass:raise ValueError('加密PDF无法预审，请提交未加密版本')
             count=len(document)
             if count<1:raise ValueError('文档没有可读页面')
-            if count>MAX_PAGES:raise ValueError(f'文档共{count}页，超过当前自动预审{MAX_PAGES}页上限，需教师人工处理')
+            if count>MAX_PAGES:raise DocumentLimit(f'文档共{count}页，超过当前自动预审{MAX_PAGES}页上限，需教师人工处理')
             pages=[]
             for index,page in enumerate(document):
                 if page.rect.width<=0 or page.rect.height<=0:raise ValueError('存在无效页面')
@@ -47,7 +57,7 @@ def prepare_document(path):
                 image=work/f'page-{index+1:03}.jpg';pix.save(image,jpg_quality=88)
                 pages.append({'page_no':index+1,'text':page.get_text() or '', 'image_path':str(image)})
             text='\n'.join(f"[第{p['page_no']}页]\n{p['text']}" for p in pages)
-            if len(text)>60000:raise ValueError('正文超过60000字符，需教师人工处理；未截断后直接判定')
+            if len(text)>60000:raise DocumentLimit('正文超过60000字符，需教师人工处理；未截断后直接判定')
             yield {'text':text,'pages':pages,'page_count':count,'complete':True,'warnings':warnings,'word_rendered':source.suffix.lower()=='.docx'}
 
 CATEGORIES={'structure':'结构与章节','figure_caption':'图表题注与编号','axes_units':'坐标、单位与图例','citation_format':'引用与文献格式','paragraph_layout':'段落与排版','expression':'表达与标点','academic_tone':'学术语言'}

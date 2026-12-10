@@ -82,6 +82,68 @@ def test_four_rounds_scores_privacy_and_history(setup):
     assert detail(s,aid)['method']
     assert other.get(f'/api/teacher/writing/submissions/{sid}').status_code==403
 
+def test_recover_legacy_round_from_word_once(setup,monkeypatch):
+    t,s,other,aid,calls=setup
+    assert upload(s,aid,1).status_code==200
+    sid=detail(s,aid)['submission_id']
+    with a.db() as c:c.execute('UPDATE submissions SET status=? WHERE id=?',(w.LEGACY_FAILED,sid))
+    cfg={'key':'mock','model':'test','auto_review':False}
+    monkeypatch.setattr(a,'ai_settings',lambda:cfg)
+    monkeypatch.setattr(a.REVIEW_QUEUE,'settings',a.ai_settings)
+    def unavailable(path):raise ValueError('Word conversion failed')
+    monkeypatch.setattr(a,'prepare_document',unavailable)
+    w.resume_failed_rounds()
+    assert detail(s,aid)['status']==w.LEGACY_FAILED
+    cfg['auto_review']=True
+    w.resume_failed_rounds();w.resume_failed_rounds()
+    assert a.REVIEW_QUEUE.run_one()
+    w.resume_failed_rounds()
+    assert not a.REVIEW_QUEUE.run_one()
+    d=detail(s,aid)
+    assert len(calls)==1 and calls[0]['document']==TEXT and not calls[0]['_images']
+    assert d['can_submit'] and len(d['rounds'])==1 and d['rounds'][0]['review']['source_note']
+
+def test_text_retry_api_and_limits(setup,monkeypatch,tmp_path):
+    t,s,other,aid,calls=setup
+    assert upload(s,aid,1).status_code==200
+    sid=detail(s,aid)['submission_id']
+    image=tmp_path/'page.jpg';image.write_bytes(b'fake')
+    @contextmanager
+    def prepared(path):
+        yield {'text':TEXT,'pages':[{'image_path':str(image),'text':TEXT}],'warnings':[],'complete':True}
+    monkeypatch.setattr(a,'prepare_document',prepared)
+    monkeypatch.setattr(a,'ai_settings',lambda:{'key':'mock','model':'test','base_url':'https://example.invalid'})
+    monkeypatch.setattr(a,'ai_call',ORIGINAL_AI_CALL)
+    client=a.httpx.Client
+    sent=[]
+    def handler(req):
+        sent.append(json.loads(req.content))
+        if len(sent)==1:return a.httpx.Response(400)
+        return a.httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'summary':'请限定结论范围'})}}]})
+    monkeypatch.setattr(a.httpx,'Client',lambda **kw:client(transport=a.httpx.MockTransport(handler)))
+    assert a.run_review(sid)
+    assert len(sent)==2 and isinstance(sent[0]['messages'][1]['content'],list)
+    body=json.loads(sent[1]['messages'][1]['content'])
+    assert body['document']==TEXT and body['round_no']==1 and body['assignment']['title']=='科研写作'
+    assert sent[1]['max_tokens']==5000 and detail(s,aid)['can_submit']
+    assert upload(s,aid,2).status_code==200
+    def too_long(path):raise w.DocumentLimit()
+    monkeypatch.setattr(a,'prepare_document',too_long)
+    assert not a.run_review(sid) and len(sent)==2
+    assert detail(s,aid)['can_replace']
+
+@pytest.mark.parametrize('status,attempts',[(401,1),(429,1),(503,2)])
+def test_bounded_api_retry(setup,monkeypatch,status,attempts):
+    t,s,other,aid,calls=setup
+    assert upload(s,aid,1).status_code==200
+    def fail(prompt,payload):
+        calls.append(payload)
+        raise w.AIRequestError(status)
+    monkeypatch.setattr(a,'ai_call',fail)
+    assert not a.run_review(detail(s,aid)['submission_id'])
+    assert len(calls)==attempts and str(status) in detail(s,aid)['status']
+    assert not detail(s,aid)['can_submit']
+
 def test_failed_check_replace_and_rule_snapshot(setup,monkeypatch):
     t,s,other,aid,calls=setup
     assert upload(s,aid,1).status_code==200

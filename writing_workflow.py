@@ -2,6 +2,10 @@
 import io
 import json
 import re
+import httpx
+from contextlib import ExitStack
+from urllib.parse import urlparse
+from review_pipeline import AIRequestError, AIResponseError, DocumentLimit, MAX_PAGES
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -76,7 +80,7 @@ def strings(value,limit=6):
     return [clean(x) for x in value[:limit] if isinstance(x,str)] if isinstance(value,list) else []
 
 def normalize(response,text,rubric,round_no,prior):
-    if not isinstance(response,dict) or not clean(response.get('summary')).strip():raise ValueError('AI未返回有效反馈，请重试本轮检查')
+    if not isinstance(response,dict) or not clean(response.get('summary')).strip():raise AIResponseError('AI未返回有效反馈，请重试本轮检查')
     source=compact(text);criteria={r['name'] for r in rubric};issues=[]
     raw=response.get('issues',[])
     for item in (raw[:10] if isinstance(raw,list) else []):
@@ -115,8 +119,74 @@ def normalize(response,text,rubric,round_no,prior):
         if isinstance(m,dict):result['method_card']={'improved':strings(m.get('improved')),'watch':strings(m.get('watch'))}
     return result
 
+LEGACY_FAILED='检查未完成：文档解析或接口检查未完成，请重试或联系教师；本轮文件已保留'
+TEXT_NOTE='本轮依据可提取的正文批改，未核验图片内容和页面排版。'
+
+def resume_failed_rounds():
+    """One recovery job per legacy failure. A cancelled recovery stays cancelled."""
+    cfg=ENV['ai_settings']()
+    if not (cfg.get('key') and cfg.get('model') and cfg.get('auto_review',True)) or cfg.get('review_mode')=='manual':return
+    due=ENV['next_daily'](cfg.get('review_time','00:30')) if cfg.get('review_mode')=='scheduled' else None
+    with ENV['db']() as c:
+        rows=c.execute('''SELECT s.id FROM submissions s
+            JOIN assignments a ON a.id=s.assignment_id AND a.workflow=1
+            JOIN writing_rounds w ON w.submission_id=s.id AND w.path=s.path
+            WHERE s.status=? AND w.review_json IS NULL AND w.teacher_score IS NULL
+            AND NOT EXISTS (SELECT 1 FROM paper_review_jobs j WHERE j.submission_id=s.id
+                AND j.path=s.path AND j.previous_status=? AND j.state='cancelled')''',(LEGACY_FAILED,LEGACY_FAILED)).fetchall()
+    for row in rows:
+        try:ENV['REVIEW_QUEUE'].enqueue(row['id'],run_at=due,wake=False)
+        except HTTPException as exc:
+            if exc.status_code not in (404,409):raise
+
+class NoReadableText(ValueError):pass
+
+def text_document(path):
+    if Path(path).suffix.lower()=='.docx':
+        text=ENV['extract'](path)
+        pages=[]
+    else:
+        from pypdf import PdfReader
+        reader=PdfReader(path)
+        if reader.is_encrypted:raise ValueError('加密文档')
+        if len(reader.pages)>MAX_PAGES:raise DocumentLimit()
+        pages=[{'page_no':i,'text':p.extract_text() or ''} for i,p in enumerate(reader.pages,1)]
+        text='\n'.join(p['text'] for p in pages)
+    document={'text':text,'pages':pages,'warnings':[TEXT_NOTE],'complete':True}
+    check_text(document)
+    return document
+
+def check_text(document):
+    if len(document['text'])>60000:raise DocumentLimit()
+    if len(compact(document['text']))<50 or any(not p.get('text','').strip() for p in document['pages']):
+        raise NoReadableText('正文不足或存在无法提取文字的页面')
+
+def request_feedback(payload,document):
+    cfg=ENV['ai_settings']()
+    images=[p['image_path'] for p in document['pages'] if p.get('image_path')]
+    if urlparse(cfg.get('base_url','')).hostname=='api.deepseek.com' and cfg.get('model')!='deepseek-flash':
+        images=[]
+    for attempt in range(2):
+        if cfg.get('off_peak_only') and ENV['peak'](ENV['time'].time()):raise ENV['DeferReview']()
+        prompt=PROMPT
+        if not images:
+            check_text(document)
+            prompt+='\n'+TEXT_NOTE+'只引用正文，不臆测图像、字号、分页，不因无法查看而扣分。每项给出可直接对照原句的修改示例。'
+        ctx=dict(payload['_usage_context'],max_tokens=5000,refresh=bool(attempt))
+        try:
+            response=ENV['ai_call'](prompt,dict(payload,document=document['text'],warnings=document['warnings'],
+                                                _images=images,_usage_context=ctx))
+            if not isinstance(response,dict) or not clean(response.get('summary')).strip() or response.get('readable') is False:
+                raise AIResponseError('未获得有效意见')
+            return response,bool(images)
+        except AIRequestError as exc:
+            if attempt or not ((images and exc.status in (400,413,415,422)) or exc.status in (500,502,503,504)):raise
+        except (AIResponseError,httpx.TransportError):
+            if attempt:raise
+        images=[]
+
 def run_review(sid):
-    db,now=ENV['db'],ENV['now'];row=None
+    db,now=ENV['db'],ENV['now'];row=None;reading=False
     try:
         with db() as c:
             s=c.execute('SELECT * FROM submissions WHERE id=?',(sid,)).fetchone()
@@ -130,15 +200,21 @@ def run_review(sid):
         with db() as c:
             decisions=[dict(r) for r in c.execute('SELECT w.round_no,r.issue_id,r.decision,r.reason FROM writing_responses r JOIN writing_rounds w ON w.id=r.round_id WHERE w.assignment_id=? AND w.user_id=? AND w.round_no<? ORDER BY w.round_no',(row['assignment_id'],row['user_id'],row['round_no']))]
         ENV['reserve_ai_call'](row['user_id'],consume=False)
-        with ENV['prepare_document'](row['path']) as document:
-            cfg=ENV['ai_settings']()
-            if cfg.get('off_peak_only') and ENV['peak'](ENV['time'].time()):raise ENV['DeferReview']()
-            response=ENV['ai_call'](PROMPT,{'assignment':snapshot,'stage':STAGES[row['round_no']-1],
-                'round_no':row['round_no'],'previous_reviews':prior,'student_decisions':decisions,'document':document['text'],
-                'warnings':document['warnings'],'_images':[p['image_path'] for p in document['pages']],
-                '_usage_context':{'user_id':row['user_id'],'submission_id':sid,'purpose':f"四轮写作·第{row['round_no']}轮"}})
-            if not document['complete']:raise ValueError('文档未完整读取，需教师处理，不推进下一轮')
+        with ExitStack() as stack:
+            reading=True
+            try:
+                document=stack.enter_context(ENV['prepare_document'](row['path']))
+                if not document['complete']:raise ValueError('读取不完整')
+            except DocumentLimit:raise
+            except Exception:
+                document=text_document(row['path'])
+            reading=False
+            payload={'assignment':snapshot,'stage':STAGES[row['round_no']-1],
+                'round_no':row['round_no'],'previous_reviews':prior,'student_decisions':decisions,
+                '_usage_context':{'user_id':row['user_id'],'submission_id':sid,'purpose':f"四轮写作·第{row['round_no']}轮"}}
+            response,visual=request_feedback(payload,document)
             result=normalize(response,document['text'],snapshot['rubric'],row['round_no'],prior)
+            if not visual:result['source_note']=TEXT_NOTE
             try:writing_studio.cache_source(row['id'],row['path'],document)
             except Exception:
                 import logging
@@ -149,14 +225,20 @@ def run_review(sid):
             c.execute('BEGIN IMMEDIATE')
             current=c.execute('SELECT * FROM submissions WHERE id=?',(sid,)).fetchone()
             if not current or current['path']!=row['path'] or current['published']:return False
-            c.execute('UPDATE writing_rounds SET review_json=? WHERE id=? AND review_json IS NULL',(encoded,row['id']))
+            if not c.execute('UPDATE writing_rounds SET review_json=? WHERE id=? AND review_json IS NULL',(encoded,row['id'])).rowcount:return True
             c.execute('UPDATE submissions SET ai_json=?,status=?,returned=0 WHERE id=?',(encoded,'本轮意见与建议分已生成' if row['round_no']<4 else '终稿已评，待教师发布',sid))
         return True
     except (ENV['DeferReview'],ENV['DailyQuotaExceeded']):raise
     except Exception as exc:
         import logging
         logging.getLogger(__name__).exception('Writing check failed submission=%s',sid)
-        message='文档解析或接口检查未完成，请重试或联系教师；本轮文件已保留'
+        if isinstance(exc,DocumentLimit):reason='超出20页或60000字符限制，请精简后替换本轮文件'
+        elif isinstance(exc,AIRequestError):reason=f'AI 接口返回 HTTP {exc.status}，请教师检查模型、额度或接口配置'
+        elif isinstance(exc,AIResponseError):reason='AI 未返回有效意见，请重试本轮'
+        elif isinstance(exc,httpx.TransportError):reason='AI 服务连接失败，请稍后重试本轮'
+        elif reading or isinstance(exc,NoReadableText):reason='未能读取正文，请替换为可复制文字的 PDF 或 DOCX'
+        else:reason='未能生成反馈，请稍后重试本轮或联系教师'
+        message=reason+'；本轮文件已保留'
         with db() as c:
             c.execute('UPDATE submissions SET status=? WHERE id=?'+(' AND path=?' if row else ''),
                       ('检查未完成：'+message[:160],sid,*([row['path']] if row else [])))
