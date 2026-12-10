@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, HTM
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import httpx
+from review_pipeline import AIRequestError, AIResponseError
 from review_pipeline import prepare_document, normalize_formal, normalize_score, return_reason, FORMAL_PROMPT, SCORING_PROMPT, DEFAULT_STANDARD
 from paper_queue import ReviewQueue, BUSY, BJT, next_daily, peak, DeferReview, DailyQuotaExceeded
 import writing_workflow
@@ -30,6 +31,7 @@ SECURE=os.getenv('COOKIE_SECURE','false').lower()=='true'
 POOL=ThreadPoolExecutor(max_workers=1)
 @asynccontextmanager
 async def lifespan(application):
+    writing_workflow.resume_failed_rounds()
     REVIEW_QUEUE.start()
     try:yield
     finally:REVIEW_QUEUE.stop()
@@ -789,18 +791,20 @@ def ai_call(system,payload):
     for path in images:
         content.append({'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+base64.b64encode(Path(path).read_bytes()).decode(),'detail':'original'}})
     request={'model':cfg['model'],'messages':[{'role':'system','content':system},{'role':'user','content':content if images else text}],'response_format':{'type':'json_object'},'max_tokens':5000 if images else 2000}
-    if ctx.get('max_tokens'):request['max_tokens']=max(100,min(2000,int(ctx['max_tokens'])))
+    if ctx.get('max_tokens'):request['max_tokens']=max(100,min(5000,int(ctx['max_tokens'])))
     if urlparse(cfg['base_url']).hostname=='api.deepseek.com':request['thinking']={'type':'disabled'}
     reserve_ai_call(ctx.get('user_id'))
     with httpx.Client(timeout=min(180,max(5,float(ctx.get('timeout',180)))),follow_redirects=False) as client:
         r=client.post(cfg['base_url']+'/chat/completions',headers={'Authorization':'Bearer '+cfg['key']},json=request)
-        if r.status_code>=400:raise ValueError(f'AI服务返回 HTTP {r.status_code}，请检查接口、视觉模型或余额')
-        data=r.json();log(data.get('usage',{}),False)
+        if r.status_code>=400:raise AIRequestError(r.status_code)
         try:
+            data=r.json()
+            if not isinstance(data,dict):raise ValueError()
+            log(data.get('usage') or {},False)
             if data['choices'][0].get('finish_reason')=='length':raise ValueError('AI输出超限，请教师复核或调整任务范围')
             result=json.loads(data['choices'][0]['message']['content'])
             if not isinstance(result,dict):raise ValueError()
-        except Exception:raise ValueError('AI返回格式不完整，请教师复核；未自动退回')
+        except (ValueError,KeyError,IndexError,TypeError):raise AIResponseError('AI返回格式不完整，请教师复核；未自动退回')
     with db() as c:c.execute('INSERT OR REPLACE INTO ai_result_cache VALUES(?,?,?)',(key,json.dumps(result,ensure_ascii=False),now()))
     return result
 
