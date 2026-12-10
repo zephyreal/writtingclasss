@@ -5,7 +5,8 @@ import re
 import httpx
 from contextlib import ExitStack
 from urllib.parse import urlparse
-from review_pipeline import AIRequestError, AIResponseError, DocumentLimit, MAX_PAGES
+from review_pipeline import AIRequestError, AIResponseError, DocumentLimit
+from review_pipeline import preflight, return_oversize, check_limits, word_body, check_explicit_breaks
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -143,21 +144,24 @@ class NoReadableText(ValueError):pass
 
 def text_document(path):
     if Path(path).suffix.lower()=='.docx':
-        text=ENV['extract'](path)
+        body,chars=word_body(path)
+        check_explicit_breaks(body)
+        text='\n'.join(p.text or '' for p in body.xpath('.//w:p'))
         pages=[]
     else:
         from pypdf import PdfReader
         reader=PdfReader(path)
         if reader.is_encrypted:raise ValueError('加密文档')
-        if len(reader.pages)>MAX_PAGES:raise DocumentLimit()
+        check_limits(pages=len(reader.pages))
         pages=[{'page_no':i,'text':p.extract_text() or ''} for i,p in enumerate(reader.pages,1)]
         text='\n'.join(p['text'] for p in pages)
-    document={'text':text,'pages':pages,'warnings':[TEXT_NOTE],'complete':True}
+        chars=len(text.replace('\n','').replace('\r',''))
+        check_limits(chars=chars)
+    document={'text':text,'pages':pages,'char_count':chars,'warnings':[TEXT_NOTE],'complete':True}
     check_text(document)
     return document
 
 def check_text(document):
-    if len(document['text'])>60000:raise DocumentLimit()
     if len(compact(document['text']))<50 or any(not p.get('text','').strip() for p in document['pages']):
         raise NoReadableText('正文不足或存在无法提取文字的页面')
 
@@ -192,14 +196,13 @@ def run_review(sid):
             s=c.execute('SELECT * FROM submissions WHERE id=?',(sid,)).fetchone()
             row=c.execute('SELECT * FROM writing_rounds WHERE submission_id=? AND path=?',(sid,s['path'])).fetchone()
             if not row:raise ValueError('本轮文件记录不存在，请教师核对')
-            if row['review_json']:return True
+            if row['review_json'] or s['returned']:return True
             row=dict(row);snapshot=json.loads(row['assignment_snapshot'])
             previous=[review_for(c,r) for r in c.execute('SELECT * FROM writing_rounds WHERE assignment_id=? AND user_id=? AND round_no<? AND review_json IS NOT NULL ORDER BY round_no',(row['assignment_id'],row['user_id'],row['round_no']))]
             c.execute("UPDATE submissions SET status='AI批改中' WHERE id=?",(sid,))
         prior=previous
         with db() as c:
             decisions=[dict(r) for r in c.execute('SELECT w.round_no,r.issue_id,r.decision,r.reason FROM writing_responses r JOIN writing_rounds w ON w.id=r.round_id WHERE w.assignment_id=? AND w.user_id=? AND w.round_no<? ORDER BY w.round_no',(row['assignment_id'],row['user_id'],row['round_no']))]
-        ENV['reserve_ai_call'](row['user_id'],consume=False)
         with ExitStack() as stack:
             reading=True
             try:
@@ -208,7 +211,9 @@ def run_review(sid):
             except DocumentLimit:raise
             except Exception:
                 document=text_document(row['path'])
+            check_limits(document.get('page_count',len(document['pages'])),document.get('char_count',len(document['text'])))
             reading=False
+            ENV['reserve_ai_call'](row['user_id'],consume=False)
             payload={'assignment':snapshot,'stage':STAGES[row['round_no']-1],
                 'round_no':row['round_no'],'previous_reviews':prior,'student_decisions':decisions,
                 '_usage_context':{'user_id':row['user_id'],'submission_id':sid,'purpose':f"四轮写作·第{row['round_no']}轮"}}
@@ -228,12 +233,13 @@ def run_review(sid):
             if not c.execute('UPDATE writing_rounds SET review_json=? WHERE id=? AND review_json IS NULL',(encoded,row['id'])).rowcount:return True
             c.execute('UPDATE submissions SET ai_json=?,status=?,returned=0 WHERE id=?',(encoded,'本轮意见与建议分已生成' if row['round_no']<4 else '终稿已评，待教师发布',sid))
         return True
+    except DocumentLimit as exc:
+        with db() as c:return return_oversize(c,sid,row['path'],str(exc),now())
     except (ENV['DeferReview'],ENV['DailyQuotaExceeded']):raise
     except Exception as exc:
         import logging
         logging.getLogger(__name__).exception('Writing check failed submission=%s',sid)
-        if isinstance(exc,DocumentLimit):reason='超出20页或60000字符限制，请精简后替换本轮文件'
-        elif isinstance(exc,AIRequestError):reason=f'AI 接口返回 HTTP {exc.status}，请教师检查模型、额度或接口配置'
+        if isinstance(exc,AIRequestError):reason=f'AI 接口返回 HTTP {exc.status}，请教师检查模型、额度或接口配置'
         elif isinstance(exc,AIResponseError):reason='AI 未返回有效意见，请重试本轮'
         elif isinstance(exc,httpx.TransportError):reason='AI 服务连接失败，请稍后重试本轮'
         elif reading or isinstance(exc,NoReadableText):reason='未能读取正文，请替换为可复制文字的 PDF 或 DOCX'
@@ -319,6 +325,14 @@ class Survey(BaseModel):
     moment:str=Field(pattern='^(before|after)$')
     answers:list[int]=Field(min_length=3,max_length=3)
 class ManualFeedback(BaseModel):feedback:str=Field(min_length=10,max_length=6000)
+class PendingIssue(BaseModel):
+    round_id:int=Field(gt=0)
+    issue_id:str=Field(min_length=1,max_length=60)
+
+class BatchConfirm(BaseModel):
+    items:list[PendingIssue]=Field(min_length=1,max_length=5000)
+    reason:str=Field(min_length=5,max_length=2000)
+
 class IssueDecision(BaseModel):
     issue_id:str=Field(max_length=60)
     decision:str=Field(pattern='^(confirmed|dismissed)$')
@@ -356,6 +370,7 @@ def register(app,env):
         with db() as c:grading=writing_scores.aggregate(c,s['id'],public=True) if s else {'weights':a['round_weights'],'total':None,'missing':[1,2,3,4],'completed_rounds':0}
         return {'assignment':a,'grading':grading,'stages':STAGES,'rounds':rounds,'status':s['status'] if s else '',
                 'submission_id':s['id'] if s else None,'score':s['score'] if s and s['published'] else None,
+                'returned':bool(s and s['returned']),'return_reason':s['return_reason'] if s else '',
                 'published':bool(s and s['published']),'feedback':s['feedback'] if s and s['published'] else '',
                 'can_submit':not rows or bool(rows[-1]['review_json'] and rows[-1]['round_no']<4),
                 'can_replace':bool(rows and not rows[-1]['review_json'] and not s['published'] and s['status'] not in ENV['BUSY']),
@@ -383,6 +398,33 @@ def register(app,env):
                     if issue.get('needs_review') and not issue.get('dismissed'):result.append({'round_id':row['id'],'round_no':row['round_no'],'name':row['name'],'student_no':row['student_no'],'title':row['title'],'issue':issue})
             return {'issues':result,'rounds_scanned':len(rows),'scan_limit':500}
 
+    def record_decision(c,row,issue_id,decision,reason,uid):
+        rid=row['id'];stamp=env['now']()
+        data=(rid,issue_id,decision,reason.strip(),uid,stamp)
+        c.execute('INSERT OR REPLACE INTO writing_issue_reviews VALUES(?,?,?,?,?,?)',data)
+        c.execute('INSERT INTO writing_issue_review_events(round_id,issue_id,decision,reason,reviewer,created) VALUES(?,?,?,?,?,?)',data)
+        c.execute('INSERT INTO audit(user_id,action,target,created) VALUES(?,?,?,?)',(uid,'writing-issue-'+decision,f'{rid}/{issue_id}',stamp))
+        c.execute('DELETE FROM writing_briefings WHERE assignment_id=? AND round_no=?',(row['assignment_id'],row['round_no']))
+
+    @app.post('/api/teacher/writing/issues/confirm')
+    def confirm_issues(x:BatchConfirm,u=Depends(teacher)):
+        if len(x.reason.strip())<5:raise HTTPException(400,'核验理由至少填写5个字符')
+        selected={}
+        for item in x.items:selected.setdefault(item.round_id,set()).add(item.issue_id)
+        count=0
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for rid,ids in selected.items():
+                row=c.execute("""SELECT w.* FROM writing_rounds w JOIN assignments a ON a.id=w.assignment_id
+                    JOIN users u ON u.id=w.user_id WHERE w.id=? AND a.workflow=1 AND a.deleted_at=''
+                    AND u.deleted_at='' AND w.review_json IS NOT NULL""",(rid,)).fetchone()
+                if not row:continue
+                for issue in review_for(c,row).get('issues',[]):
+                    if issue['id'] in ids and issue.get('needs_review') and not issue.get('dismissed'):
+                        record_decision(c,row,issue['id'],'confirmed',x.reason,u['id'])
+                        count+=1
+        return {'confirmed':count,'skipped':sum(map(len,selected.values()))-count}
+
     @app.post('/api/teacher/writing/rounds/{rid}/issue-review')
     def decide_issue(rid:int,x:IssueDecision,u=Depends(teacher)):
         if not x.reason.strip():raise HTTPException(400,'请填写核验理由')
@@ -392,10 +434,7 @@ def register(app,env):
             if not row or not row['review_json']:raise HTTPException(404,'反馈不存在')
             issue=next((i for i in json.loads(row['review_json']).get('issues',[]) if i['id']==x.issue_id),None)
             if not issue or not issue.get('needs_review'):raise HTTPException(404,'待核验意见不存在')
-            c.execute('INSERT OR REPLACE INTO writing_issue_reviews VALUES(?,?,?,?,?,?)',(rid,x.issue_id,x.decision,x.reason.strip(),u['id'],env['now']()))
-            c.execute('INSERT INTO writing_issue_review_events(round_id,issue_id,decision,reason,reviewer,created) VALUES(?,?,?,?,?,?)',(rid,x.issue_id,x.decision,x.reason.strip(),u['id'],env['now']()))
-            c.execute('INSERT INTO audit(user_id,action,target,created) VALUES(?,?,?,?)',(u['id'],'writing-issue-'+x.decision,f'{rid}/{x.issue_id}',env['now']()))
-            c.execute('DELETE FROM writing_briefings WHERE assignment_id=? AND round_no=?',(row['assignment_id'],row['round_no']))
+            record_decision(c,row,x.issue_id,x.decision,x.reason,u['id'])
         return {'ok':True}
 
     @app.post('/api/writing/assignments/{aid}/submit')
@@ -415,6 +454,7 @@ def register(app,env):
             return a,rows,s
         with db() as c:check(c)
         path,name=await env['save_upload'](file,{'.docx','.pdf'},env['LIMIT'])
+        excess=await preflight(path)
         try:
             with db() as c:
                 c.execute('BEGIN IMMEDIATE');a,rows,s=check(c)
@@ -422,10 +462,11 @@ def register(app,env):
                     sid=s['id']
                     if not replace:
                         c.execute('INSERT INTO submission_history(submission_id,user_id,path,filename,snapshot,archived) VALUES(?,?,?,?,?,?)',(sid,u['id'],s['path'],s['filename'],json.dumps(dict(s),ensure_ascii=False),env['now']()))
-                    c.execute("UPDATE submissions SET path=?,filename=?,created=?,status='待批改',ai_json=NULL,score=NULL,feedback='',published=0,returned=0,appeal_reason='' WHERE id=?",(path,name,env['now'](),sid))
+                    c.execute("UPDATE submissions SET path=?,filename=?,created=?,status='待批改',ai_json=NULL,score=NULL,feedback='',published=0,returned=0,return_reason='',returned_at='',appeal_reason='' WHERE id=?",(path,name,env['now'](),sid))
                 else:
                     sid=c.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM submissions UNION ALL SELECT COALESCE(MAX(CAST(target AS INTEGER)),0) value FROM audit WHERE action='student-delete-submission')").fetchone()[0]
                     c.execute('INSERT INTO submissions(id,assignment_id,user_id,path,filename,created) VALUES(?,?,?,?,?,?)',(sid,aid,u['id'],path,name,env['now']()))
+                if excess:return_oversize(c,sid,path,excess,env['now']())
                 snap={k:a[k] for k in ('title','instructions','grading_instructions','revision')};snap['rubric']=writing_studio.rubric_for(a,round_no);snap['stage_rubrics']=json.loads(a['stage_rubrics']);snap['round_no']=round_no
                 if replace:
                     oldpath=rows[-1]['path']
@@ -435,6 +476,7 @@ def register(app,env):
                     c.execute('INSERT INTO writing_rounds(assignment_id,user_id,submission_id,round_no,path,filename,created,shared,assignment_snapshot) VALUES(?,?,?,?,?,?,?,?,?)',(aid,u['id'],sid,round_no,path,name,env['now'](),int(shared),json.dumps(snap,ensure_ascii=False)))
         except Exception:Path(path).unlink(missing_ok=True);raise
         if oldpath:Path(oldpath).unlink(missing_ok=True)
+        if excess:return {'ok':True,'auto_review':False,'returned':True,'return_reason':excess,'round_no':round_no}
         cfg=env['ai_settings']();auto=bool(cfg.get('key') and cfg.get('model') and cfg.get('auto_review',True))
         if auto:
             due=env['next_daily'](cfg.get('review_time','00:30')) if cfg.get('review_mode')=='scheduled' else None

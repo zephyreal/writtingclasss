@@ -74,11 +74,40 @@ document.addEventListener('click',e=>{
 const reviewBeforeIssueQueue=views.review;
 views.review=async()=>{
  const base=await reviewBeforeIssueQueue(),pending=await api('/teacher/writing/issues'),issues=pending.issues||[];
- return {html:heading('需要核验的意见',`待处理 ${issues.length} 条。确认或驳回会保留教师理由，不改写原始AI结果或已发布成绩。`)+`<section class="card" style="margin-bottom:20px">${issues.length?issues.map(x=>`<details class="writing-more"><summary>${esc(x.name)} · 第${x.round_no}轮 · ${esc(x.issue.problem)}</summary><p>${esc(x.title)} · ${esc(x.student_no)}</p><a href="/api/writing/rounds/${x.round_id}/file">查看本轮原稿</a><blockquote>${esc(x.issue.quote||'未提供原文')}</blockquote><p>AI建议：${esc(x.issue.suggestion)}</p><p>量规：${esc(x.issue.criterion||'未关联')}</p><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="confirmed">确认有效</button><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="dismissed">驳回意见</button></details>`).join(''):'<p class="muted">当前没有需要核验的意见。</p>'}${pending.rounds_scanned===pending.scan_limit?'<p class="note">当前扫描最近500次检查；更早记录可在对应学生稿件中核查。</p>':''}</section>`+base.html,bind(){
+ return {html:heading('需要核验的意见',`待处理 ${issues.length} 条。确认或驳回会保留教师理由，不改写原始AI结果或已发布成绩。`)+`<section class="card" style="margin-bottom:20px">${issues.length?`<div class="actions"><label class="issue-select"><input id="issue-all" type="checkbox">全选当前列表</label><button id="issue-confirm-batch" class="primary" disabled>批量确认有效（0）</button></div>`+issues.map((x,index)=>`<div class="issue-pick-row"><input type="checkbox" data-pick-issue="${index}" aria-label="选择${esc(x.name)}第${x.round_no}轮的第${index+1}条意见"><details class="writing-more"><summary>${esc(x.name)} · 第${x.round_no}轮 · ${esc(x.issue.problem)}</summary><p>${esc(x.title)} · ${esc(x.student_no)}</p><a href="/api/writing/rounds/${x.round_id}/file">查看本轮原稿</a><blockquote>${esc(x.issue.quote||'未提供原文')}</blockquote><p>AI建议：${esc(x.issue.suggestion)}</p><p>量规：${esc(x.issue.criterion||'未关联')}</p><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="confirmed">确认有效</button><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="dismissed">驳回意见</button></details></div>`).join(''):'<p class="muted">当前没有需要核验的意见。</p>'}${pending.rounds_scanned===pending.scan_limit?'<p class="note">当前扫描最近500次检查；更早记录可在对应学生稿件中核查。</p>':''}</section>`+base.html,bind(){
   base.bind?.();
   bindIssueReviewControls();
+  if(issues.length)bindBatchConfirmation(issues);
  }};
 };
+
+function bindBatchConfirmation(issues){
+ const all=$('#issue-all'),button=$('#issue-confirm-batch'),boxes=Array.from(document.querySelectorAll('[data-pick-issue]'));
+ const selected=()=>boxes.filter(b=>b.checked).map(b=>issues[Number(b.dataset.pickIssue)]);
+ function update(){
+  const count=selected().length;
+  all.checked=count===boxes.length;all.indeterminate=count>0&&!all.checked;
+  button.disabled=!count;button.textContent='批量确认有效（'+count+'）';
+ }
+ all.onchange=()=>{boxes.forEach(b=>b.checked=all.checked);update()};
+ boxes.forEach(b=>b.onchange=update);
+ button.onclick=()=>{
+  const rows=selected();if(!rows.length)return;
+  const items=rows.map(x=>({round_id:x.round_id,issue_id:x.issue.id}));
+  modal('批量确认 '+items.length+' 条意见有效',`<form id="issue-batch-form">
+   <p>涉及 ${new Set(items.map(x=>x.round_id)).size} 份稿件。以下理由将分别展示给对应学生，请勿填写其他学生的信息。</p>
+   <details class="writing-more"><summary>查看所选意见</summary>${rows.map(x=>`<p>${esc(x.name)} · ${esc(x.title)} · 第${x.round_no}轮 · ${esc(x.issue.problem)}</p>`).join('')}</details>
+   <label>共同核验理由<textarea name="reason" required minlength="5" maxlength="2000" placeholder="填写适用于所选意见的核验依据"></textarea></label>
+   <p class="small muted">已处理的意见会跳过。涉及的班级讲评需要重新确认，已发布成绩不变。</p>
+   <button class="primary">确认所选 ${items.length} 条有效</button></form>`);
+  $('#issue-batch-form').onsubmit=busy(async e=>{
+   const reason=String(new FormData(e.target).get('reason')||'').trim();
+   if(reason.length<5)throw Error('核验理由至少填写5个字符');
+   const result=await api('/teacher/writing/issues/confirm','POST',{items,reason});
+   $('#modal').close();toast('已确认 '+result.confirmed+' 条，跳过 '+result.skipped+' 条');await show('review');
+  });
+ };
+}
 
 function bindIssueReviewControls(){
 document.querySelectorAll('[data-issue-review]').forEach(b=>b.onclick=()=>{modal(b.dataset.decision==='confirmed'?'确认意见有效':'驳回AI意见',`<form id="issue-decision"><label>核验依据与理由<textarea name="reason" required minlength="5" maxlength="2000" placeholder="说明你核对了什么，为什么确认或驳回"></textarea></label><p class="small muted">原始AI意见保留，学生会看到教师处置。修改核验结果后，本轮讲评需重新确认。</p><button class="primary">保存处置</button></form>`);$('#issue-decision').onsubmit=busy(async e=>{await api('/teacher/writing/rounds/'+b.dataset.issueReview+'/issue-review','POST',{issue_id:b.dataset.issueId,decision:b.dataset.decision,reason:new FormData(e.target).get('reason')});$('#modal').close();toast('核验处置已保存');await show('review')})});

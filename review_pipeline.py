@@ -1,9 +1,13 @@
 """Render paper pages and validate a formal-review decision. No model keys here."""
 import os,re,shutil,subprocess,tempfile,math
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
 MAX_PAGES=20
+MAX_CHARS=60000
+_preflight_pool=ThreadPoolExecutor(max_workers=1)
 
 class AIRequestError(ValueError):
     def __init__(self,status):
@@ -14,6 +18,47 @@ class AIResponseError(ValueError):pass
 
 class DocumentLimit(ValueError):pass
 
+def check_limits(pages=0,chars=0):
+    if pages>MAX_PAGES:
+        raise DocumentLimit(f'共 {pages} 页，超过 {MAX_PAGES} 页上限 {pages-MAX_PAGES} 页')
+    if chars>MAX_CHARS:
+        raise DocumentLimit(f'正文共 {chars} 字符，超过 {MAX_CHARS} 字符上限 {chars-MAX_CHARS} 字符')
+
+def word_body(path):
+    from docx import Document
+    body=Document(path).element.body
+    chars=sum(len(n.text or '') for n in body.xpath('.//w:t'))
+    check_limits(chars=chars)
+    return body,chars
+
+def check_explicit_breaks(body):
+    # These are deliberate page breaks, not stale pagination metadata from Word.
+    minimum=1+len(body.xpath('.//w:br[@w:type="page"]'))
+    if minimum>MAX_PAGES:
+        raise DocumentLimit(f'按手动分页符计算至少 {minimum} 页，超过 {MAX_PAGES} 页上限')
+
+def measure_upload(path):
+    try:
+        with prepare_document(path,measure_only=True):pass
+    except DocumentLimit as exc:return str(exc)
+    except Exception:
+        # A broken converter is not proof of excessive length. The review worker
+        # can retry parsing and use the existing text recovery path.
+        return ''
+    return ''
+
+async def preflight(path):
+    return await asyncio.get_running_loop().run_in_executor(_preflight_pool,measure_upload,path)
+
+def return_oversize(c,sid,path,reason,stamp):
+    message=(reason or '超过 20 页或 60000 字符上限')+'。请精简后重新提交。'
+    changed=c.execute("""UPDATE submissions SET returned=1,return_reason=?,returned_at=?,status=?
+        WHERE id=? AND path=? AND published=0 AND returned=0 AND score IS NULL AND feedback=''""",
+        (message,stamp,'篇幅超限，已自动退回：'+message,sid,path)).rowcount
+    if changed:
+        c.execute("INSERT INTO audit(user_id,action,target,created) SELECT user_id,'auto-length-return',id,? FROM submissions WHERE id=?",(stamp,sid))
+    return bool(changed)
+
 DEFAULT_STANDARD='''以本次作业要求为准；部分章节练习不要求完整论文结构。检查：
 1. 要求的标题、摘要、关键词、章节及参考文献是否具备，标题层级和编号是否一致。
 2. 图表是否有编号和有效图题/表题，正文是否有对应引用；坐标轴、物理量和单位、图例与子图标识是否完整可读。
@@ -22,15 +67,18 @@ DEFAULT_STANDARD='''以本次作业要求为准；部分章节练习不要求完
 未提供学校/期刊模板时，不按某一固定字体、字号、行距、页边距或固定IMRaD结构退回。不得凭图片怀疑数据造假或AI代写。'''
 
 @contextmanager
-def prepare_document(path):
-    """All original pages up to20; longer documents are sent to manual review."""
+def prepare_document(path,measure_only=False):
+    """Measure real pages and body text before rendering images or calling AI."""
     import pymupdf as fitz
     source=Path(path)
     with tempfile.TemporaryDirectory(prefix='paper-review-') as tmp:
         work=Path(tmp);pdf=source;warnings=[]
         if source.suffix.lower()=='.docx':
+            body,chars=word_body(source)
             soffice=shutil.which('libreoffice') or shutil.which('soffice')
-            if not soffice:raise ValueError('服务器缺少Word排版组件，请完成v1.2升级安装或改交PDF')
+            if not soffice:
+                check_explicit_breaks(body)
+                raise ValueError('服务器缺少Word排版组件，请完成v1.2升级安装或改交PDF')
             # Isolated profile; macros disabled, automatic external-link updates disabled.
             profile=work/'lo-profile';(profile/'user').mkdir(parents=True)
             (profile/'user'/'registrymodifications.xcu').write_text('''<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>''')
@@ -48,17 +96,27 @@ def prepare_document(path):
             if document.needs_pass:raise ValueError('加密PDF无法预审，请提交未加密版本')
             count=len(document)
             if count<1:raise ValueError('文档没有可读页面')
-            if count>MAX_PAGES:raise DocumentLimit(f'文档共{count}页，超过当前自动预审{MAX_PAGES}页上限，需教师人工处理')
+            check_limits(pages=count)
+            if measure_only and source.suffix.lower()=='.docx':
+                yield None
+                return
+            texts=[page.get_text() or '' for page in document]
+            # Exclude visual line wrapping and synthetic page labels.
+            if source.suffix.lower()!='.docx':
+                chars=sum(len(t.replace('\n','').replace('\r','')) for t in texts)
+                check_limits(chars=chars)
+            if measure_only:
+                yield None
+                return
             pages=[]
             for index,page in enumerate(document):
                 if page.rect.width<=0 or page.rect.height<=0:raise ValueError('存在无效页面')
                 scale=min(2.0,1600/max(page.rect.width,page.rect.height))
                 pix=page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False,colorspace=fitz.csRGB)
                 image=work/f'page-{index+1:03}.jpg';pix.save(image,jpg_quality=88)
-                pages.append({'page_no':index+1,'text':page.get_text() or '', 'image_path':str(image)})
+                pages.append({'page_no':index+1,'text':texts[index], 'image_path':str(image)})
             text='\n'.join(f"[第{p['page_no']}页]\n{p['text']}" for p in pages)
-            if len(text)>60000:raise DocumentLimit('正文超过60000字符，需教师人工处理；未截断后直接判定')
-            yield {'text':text,'pages':pages,'page_count':count,'complete':True,'warnings':warnings,'word_rendered':source.suffix.lower()=='.docx'}
+            yield {'text':text,'pages':pages,'page_count':count,'char_count':chars,'complete':True,'warnings':warnings,'word_rendered':source.suffix.lower()=='.docx'}
 
 CATEGORIES={'structure':'结构与章节','figure_caption':'图表题注与编号','axes_units':'坐标、单位与图例','citation_format':'引用与文献格式','paragraph_layout':'段落与排版','expression':'表达与标点','academic_tone':'学术语言'}
 SCORING_PROMPT='''此外，请依据教师的 assignment 作业要求、grading_instructions 评分说明和 rubric
