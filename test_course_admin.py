@@ -53,6 +53,21 @@ def test_invitation_grants_one_course_and_backend_enforces_scope(setup):
     assert t.get('/api/chapters').status_code==200
 
 
+def test_writing_data_download_is_teacher_only(setup):
+    import io, zipfile, csv
+    t, s, _ = setup
+    url = '/api/teacher/writing-data.zip'
+    assert client().get(url).status_code == 401
+    assert s.get(url).status_code == 403
+    response = t.get(url)
+    assert response.status_code == 200
+    assert 'no-store' in response.headers['cache-control']
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.testzip() is None
+        assert '分轮提交.csv' in archive.namelist()
+        roster = list(csv.reader(io.StringIO(archive.read('选课名单.csv').decode('utf-8-sig'))))
+        assert roster[0] == ['学生代号']
+
 def test_robot_lab_uses_design_course_access(setup):
     t, enrolled, _ = setup
     guest = client()

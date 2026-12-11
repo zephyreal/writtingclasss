@@ -741,6 +741,25 @@ def reset(uid:int,x:Reset,u=Depends(teacher)):
         c.execute('UPDATE users SET password=? WHERE id=?',(pwdhash(x.password),uid))
         c.execute('DELETE FROM sessions WHERE user_id=?',(uid,))
     audit(u['id'],'reset-password',uid);return {'ok':True}
+@app.get('/api/teacher/writing-data.zip')
+def download_writing_data(u=Depends(teacher)):
+    from tempfile import TemporaryFile
+    from starlette.background import BackgroundTask
+    from vendor.writing_export import populate
+    output = TemporaryFile()
+    try:
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
+            populate(archive, DB)
+        output.seek(0)
+        filename = datetime.now(BJT).strftime('writing-stats-%Y%m%d-%H%M%S.zip')
+        return StreamingResponse(iter(lambda: output.read(256 * 1024), b''),
+                                 media_type='application/zip', background=BackgroundTask(output.close),
+                                 headers={'Cache-Control': 'private, no-store',
+                                          'Content-Disposition': f'attachment; filename="{filename}"'})
+    except BaseException:
+        output.close()
+        raise
+
 @app.get('/api/teacher/export')
 def export(u=Depends(teacher)):
     rows=students(u)
