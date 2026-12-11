@@ -41,7 +41,7 @@ function renderNavigation(){
  const writingItems=user.role==='teacher'?[...menu,['writingWorklist','▦','班级交付清单'],['students','♙','学生管理'],['review','✓','作业批改'],['access','♧','注册与额度'],['settings','⚙','AI 接口设置'],['usage','▦','AI 用量记录']]:menu;
  const course=COURSES.find(c=>c.id===activeCourse);
  const englishItems=[['english','◉','话题对话'],['englishHistory','▤','记录与成绩'],['englishProfile','◎','英语画像'],...(user.role==='teacher'?[['englishReview','✓','口语评价与成绩'],['englishStudents','♙','英语练习档案'],['englishSettings','⚙','实时语音设置']]:[])];
- const items=[['portal','⌂','全部课程'],...(activeCourse==='writing'?writingItems:activeCourse==='english'?englishItems:activeCourse==='design'?[['plc','⚙','PLC虚拟调试'],['design','▤','教学案例'],['arena','♟','五子棋算法竞赛'],['robotLab','⚙','五子棋机器人实验室'],['motionLab','⌖','机械臂运动控制'],...(user.role==='teacher'?[['students','♙','学生管理'],['access','♧','注册与邀请码']]:[])]:course?[[activeCourse==='design'?'design':'placeholder','▤','课程首页']]:[])];
+ const items=[['portal','⌂','全部课程'],...(activeCourse==='writing'?writingItems:activeCourse==='english'?englishItems:activeCourse==='design'?[['design','▤','教学试玩'],['arena','♟','五子棋算法竞赛'],['robotLab','⚙','五子棋机器人实验室'],['motionLab','⌖','机械臂运动控制'],...(user.role==='teacher'?[['students','♙','学生管理'],['access','♧','注册与邀请码']]:[])]:course?[[activeCourse==='design'?'design':'placeholder','▤','课程首页']]:[])];
  if(course){
   if(user.role==='teacher'&&!items.some(x=>x[0]==='students'))items.push(['students','♙','学生管理']);
   if(user.role==='teacher'&&!items.some(x=>x[0]==='access'))items.push(['access','♧','注册与邀请码']);

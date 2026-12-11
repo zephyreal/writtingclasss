@@ -23,6 +23,3 @@ __pycache__/
 *.zip
 *.tar.gz
 .DS_Store
-
-/static/plc-lab/three.module.js
-/static/plc-lab/three.module.tmp

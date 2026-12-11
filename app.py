@@ -16,7 +16,6 @@ from paper_queue import ReviewQueue, BUSY, BJT, next_daily, peak, DeferReview, D
 import writing_workflow
 import adaptive_practice
 import course_access
-from plc_lab import api as plc_api
 import design_arena
 import writing_studio
 import writing_scores
@@ -94,7 +93,6 @@ def init():
         writing_studio.migrate(c)
         design_arena.migrate(c)
         adaptive_practice.migrate(c)
-        plc_api.migrate(c)
         columns={row['name'] for row in c.execute('PRAGMA table_info(submissions)')}
         if 'returned' not in columns:c.execute('ALTER TABLE submissions ADD COLUMN returned INTEGER NOT NULL DEFAULT 0')
         if 'return_reason' not in columns:c.execute("ALTER TABLE submissions ADD COLUMN return_reason TEXT NOT NULL DEFAULT ''")
@@ -971,7 +969,6 @@ course_access.register(app,globals())
 writing_scores.register(app,globals())
 writing_studio.register(app,globals())
 design_arena.register(app,globals())
-plc_api.register(app,globals())
 
 import english_course
 english_course.register(app,db,current,teacher,lambda *args: ai_call(*args),ai_settings,throttle,DATA)
