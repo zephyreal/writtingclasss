@@ -1,0 +1,70 @@
+// Teaching reference only. Import as an external SCL source in TIA Portal.
+// Create instance DB for FB_VirtualSorter and call in OB1 every scan.
+// Call MB_SERVER in OB1, exposing DB_VirtualIO.Registers as MB_HOLD_REG.
+// Exact MB_SERVER CONNECT/port configuration depends on CPU and instruction version.
+// Do NOT map these commands to physical %Q outputs.
+DATA_BLOCK "DB_VirtualIO"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+ VAR
+    Registers : Array[0..31] of Word;
+ END_VAR
+BEGIN
+END_DATA_BLOCK
+
+FUNCTION_BLOCK "FB_VirtualSorter"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+ VAR
+    Phase : Int;
+    PreviousSequence : Word;
+    Watchdog : TON_TIME;
+ END_VAR
+ VAR_TEMP
+    Flags : Word;
+    Sequence : Word;
+    Enabled : Bool;
+    NewFrame : Bool;
+    Start : Bool;
+    EStop : Bool;
+    Detected : Bool;
+    Red : Bool;
+    Retracted : Bool;
+    Extended : Bool;
+    Motor : Bool;
+    Push : Bool;
+ END_VAR
+BEGIN
+    #Flags := "DB_VirtualIO".Registers[0];
+    #Sequence := "DB_VirtualIO".Registers[1];
+    #NewFrame := #Sequence <> #PreviousSequence;
+    #Watchdog(IN := NOT #NewFrame, PT := T#1s);
+    #Enabled := ("DB_VirtualIO".Registers[2] = W#16#0001) AND NOT #Watchdog.Q;
+    #Start := (#Flags AND W#16#0001) <> W#16#0000;
+    #EStop := (#Flags AND W#16#0002) <> W#16#0000;
+    #Detected := (#Flags AND W#16#0004) <> W#16#0000;
+    #Red := (#Flags AND W#16#0008) <> W#16#0000;
+    #Retracted := (#Flags AND W#16#0010) <> W#16#0000;
+    #Extended := (#Flags AND W#16#0020) <> W#16#0000;
+    #Motor := FALSE;
+    #Push := FALSE;
+    IF NOT #Enabled OR NOT #Start OR #EStop THEN
+        #Phase := 0;
+    ELSE
+        CASE #Phase OF
+            0: IF #Detected AND #Red THEN #Phase := 1; END_IF;
+            1: IF #Extended THEN #Phase := 2; END_IF;
+            2: IF #Retracted THEN #Phase := 0; END_IF;
+            ELSE #Phase := 0;
+        END_CASE;
+        #Motor := (#Phase = 0) AND #Retracted;
+        #Push := (#Phase = 1);
+    END_IF;
+    IF #Motor THEN "DB_VirtualIO".Registers[16] := W#16#0001;
+    ELSE "DB_VirtualIO".Registers[16] := W#16#0000; END_IF;
+    IF #Push THEN "DB_VirtualIO".Registers[17] := W#16#0001;
+    ELSE "DB_VirtualIO".Registers[17] := W#16#0000; END_IF;
+    // Echo is written after outputs. The gateway rejects stale frames.
+    "DB_VirtualIO".Registers[18] := #Sequence;
+    #PreviousSequence := #Sequence;
+END_FUNCTION_BLOCK

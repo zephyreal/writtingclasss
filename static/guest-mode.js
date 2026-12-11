@@ -4,9 +4,10 @@ const GUEST_PAGES={
  writing:[['overview','学习概览'],['course','课程课件'],['practice','写作练习'],['assignments','课程作业'],['grades','学习成绩'],['profile','学习档案'],['messages','学生留言']],
  english:[['english','话题对话'],['englishHistory','记录与成绩'],['englishProfile','英语画像'],['messages','学生留言']],
  equipment:[['placeholder','课程介绍'],['messages','学生留言']],
- design:[['design','课程介绍'],['arena','五子棋算法竞赛'],['robotLab','五子棋机器人实验室'],['motionLab','机械臂运动控制'],['vehicle','无人车竞赛'],['messages','学生留言']]
+ design:[['plc','PLC虚拟调试'],['design','课程介绍'],['arena','五子棋算法竞赛'],['robotLab','五子棋机器人实验室'],['motionLab','机械臂运动控制'],['vehicle','无人车竞赛'],['messages','学生留言']]
 };
 const GUEST_FEATURES={
+ plc:['数字孪生与PLC虚拟调试','项目一：用西门子PLC控制网页中的输送与气缸分拣工站。',['了解传感器、执行器与互锁','在TIA Portal编写程序并通过电脑网关连接','观察I/O、调试分拣并查看参考分'],'进入PLC虚拟调试'],
  overview:['学术论文写作','把论文写作拆成可练习、可反馈的步骤。',['阅读课程资料','完成短题练习','提交论文并逐轮修改'],'进入学习'],
  course:['课程课件','课程资料按主题组织，登录并加入课程后可查看和下载。',['文献检索与阅读','论文结构与学术表达','图表、投稿与修改'],'查看课程资料'],
  practice:['写作练习','每轮30道短题；完成后查看答案解析，后续练习根据已完成记录调整。',['阅读题目并选择答案','在教师设定的时限内完成一轮','查看错题解析并继续练习'],'开始练习'],

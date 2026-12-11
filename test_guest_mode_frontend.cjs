@@ -1,7 +1,7 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const nodes=new Map();function node(s){if(!nodes.has(s))nodes.set(s,{innerHTML:'',textContent:'',value:'',hidden:false,style:{},classList:{toggle(){}},setAttribute(){},querySelector(){return {required:false}},querySelectorAll(){return []},addEventListener(){},close(){},showModal(){}});return nodes.get(s)}
 const ctx=vm.createContext({console,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){}},window:{addEventListener(){}},history:{replaceState(){}},location:{hash:'#design'},fetch:async()=>{throw Error('Guest must not fetch private data')},FormData:class{},setTimeout,clearTimeout,setInterval,clearInterval});
-for(const f of ['app.js','english.js','teacher-writing.js','writing-workflow.js','adaptive-practice.js','course-admin.js','writing-studio.js','design-arena.js','course-messages.js','password-recovery.js','guest-mode.js'])vm.runInContext(fs.readFileSync('static/'+f,'utf8'),ctx);
+for(const f of ['app.js','english.js','teacher-writing.js','writing-workflow.js','adaptive-practice.js','course-admin.js','writing-studio.js','design-arena.js','course-messages.js','password-recovery.js','guest-mode.js','plc-lab.js'])vm.runInContext(fs.readFileSync('static/'+f,'utf8'),ctx);
 (async()=>{
  node('#guestEnter').onclick();
  assert(vm.runInContext('guestMode',ctx));assert.equal(vm.runInContext('user',ctx),undefined);
