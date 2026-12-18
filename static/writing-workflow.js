@@ -52,8 +52,8 @@ async function openWriting(aid){
 
 views.assignments=async()=>{
  const assignments=await api('/assignments'),smart=assignments.filter(a=>a.workflow);
- if(!smart.length)return views.legacyAssignments();
- const legacy=assignments.some(a=>!a.workflow)?await views.legacyAssignments():null;
+ if(!smart.length)return views.legacyAssignments(assignments);
+ const legacy=assignments.some(a=>!a.workflow)?await views.legacyAssignments(assignments):null;
  return {html:heading('我的写作进程',user.role==='teacher'?'发布一个大题目，系统组织四轮递进写作。':'四次提交，一个逐渐完善的作品。',user.role==='teacher'?'<button class="primary" id="writing-new">＋ 发布作业</button><button data-deleted-assignments>已删除作业</button>':'')+`<div class="stack">${smart.map(a=>`<article class="card writing-assignment"><div class="card-top"><span class="eyebrow">四轮写作</span><span class="badge">${a.deadline?'截止 '+esc(a.deadline.replace('T',' ')):'未设截止时间'}</span></div><h2>${esc(a.title)}</h2><p class="prewrap">${esc(a.instructions)}</p><p class="small muted">问题与路线 · 完整初稿 · 重点修改 · 最终成果</p><p class="small muted">成绩权重：${(a.round_weights||[25,25,25,25]).map((w,i)=>'第'+(i+1)+'轮 '+w+'%').join(' / ')}</p><div class="actions">${user.role==='teacher'?`<button data-writing-edit="${a.id}">编辑要求与权重</button><button data-writing-worklist="${a.id}">班级交付清单</button><button class="text-btn danger" data-delete-assignment="${a.id}">删除作业</button>${[1,2,3,4].map(n=>`<button data-writing-brief="${a.id}" data-round="${n}">第${n}轮讲评</button>`).join('')}`:`<button class="primary" data-writing-open="${a.id}">${a.submission?'继续我的写作':'开始第一步'}</button>${a.submission?`<small>${esc(a.submission.status)}</small><a href="/api/writing/assignments/${a.id}/portfolio">下载学习档案</a>`:''}`}</div></article>`).join('')}</div>${legacy?`<details class="writing-more"><summary>其他课程作业</summary>${legacy.html}</details>`:''}`,bind(){
   legacy?.bind?.();$('#writing-new')?.addEventListener('click',()=>openAssignmentEditor());
   document.querySelectorAll('[data-writing-open]').forEach(b=>b.onclick=busy(()=>openWriting(Number(b.dataset.writingOpen))));
@@ -64,14 +64,6 @@ views.assignments=async()=>{
 
 const legacyOpenReview=openReview;
 openReview=function(s){if(!s.ai?.workflow && !s.workflow)return legacyOpenReview(s);return busy(()=>openWritingReview(s.id))()};
-async function openWritingReview(sid){
- const d=await api('/teacher/writing/submissions/'+sid),r=d.rounds.at(-1),a=r?.review,final=r?.round_no===4;
- modal(d.name+' · 四轮写作',`<p>第 ${r?.round_no||1} / 4 轮 · ${esc(d.status)}</p><a href="/api/submissions/${sid}/file">下载当前原文</a>${r&&!a&&!d.returned&&!writingBusy.includes(d.status)?'<button id="writing-manual">人工反馈并继续</button>':''}${r&&!a&&!d.returned&&!writingBusy.includes(d.status)?'<button id="writing-teacher-retry">用原稿继续 AI 批改</button>':''}${d.rounds.map(r=>`<details ${r===d.rounds.at(-1)?'open':''}><summary>第 ${r.round_no} 轮 · ${esc(r.filename)}</summary><a href="/api/writing/rounds/${r.id}/file">下载本轮文件</a>${writingFeedback(r)}</details>`).join('')}${final?`<section class="feedback"><b>终稿建议分：${a?.score??'暂未形成有效总分'}</b>${a?.score==null&&a?.partial_score!=null?`<p>已有分项部分和：${a.partial_score} / ${a.partial_max}（尚有缺项，不是完整成绩）</p>`:''}<p>${esc(a?.score_warning||'')}</p>${(a?.dimensions||[]).map(x=>`<p>${esc(x.name)} ${x.score}/${x.max}：${esc(x.comment)}${x.quote_verified?'':'（引用待核验）'}</p>`).join('')}</section><form id="writing-grade"><label>教师确认分数<input name="score" type="number" min="0" max="100" step="0.1" required value="${d.score??a?.score??''}"></label><label>最终评语<textarea name="feedback" maxlength="20000">${esc(d.feedback||a?.summary||'')}</textarea></label><label class="writing-consent"><input name="published" type="checkbox" ${d.published?'checked':''}>我已复核，发布给学生</label><button class="primary" ${writingBusy.includes(d.status)?'disabled':''}>保存评分</button></form>`:'<p class="note">每轮提供反馈与建议分，教师可确认本轮成绩；学生收到反馈后可直接进行下一轮。</p>'}`);
- bindIssueReviewControls();
- $('#writing-manual')?.addEventListener('click',()=>{modal('人工接管本轮检查',`<form id="writing-manual-form"><label>本轮具体反馈<textarea name="feedback" required minlength="10" maxlength="6000"></textarea></label><p>保存后本轮记录为教师反馈，学生可以继续下一轮。</p><button class="primary">保存人工反馈</button></form>`);$('#writing-manual-form').onsubmit=busy(async e=>{await api('/teacher/writing/submissions/'+sid+'/manual-feedback','POST',Object.fromEntries(new FormData(e.target)));$('#modal').close();await show('review')})});
- $('#writing-teacher-retry')?.addEventListener('click',busy(async()=>{await api('/teacher/submissions/'+sid+'/ai','POST');$('#modal').close();toast('本轮已安排检查');await show('review')}));
- $('#writing-grade')?.addEventListener('submit',busy(async e=>{const f=new FormData(e.target);await api('/teacher/submissions/'+sid+'/grade','POST',{score:Number(f.get('score')),feedback:f.get('feedback'),published:f.get('published')==='on'});$('#modal').close();toast('教师评分已保存');await show('review')}));
-}
 
 async function openWritingBrief(aid,n,fresh=false){
  const result=await api(`/teacher/writing/${aid}/brief/${n}`),draft=fresh?result.draft:(result.saved||result.draft);

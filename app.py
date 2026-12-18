@@ -2,12 +2,14 @@ from typing import Literal
 import csv, io, json, os, re, secrets, sqlite3, hashlib, hmac, time, zipfile, math
 from pathlib import Path
 from contextlib import contextmanager,asynccontextmanager
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from urllib.parse import urlparse
 from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form, Depends
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 import httpx
 from review_pipeline import AIRequestError, AIResponseError, DocumentLimit, preflight, return_oversize
@@ -21,6 +23,11 @@ import writing_studio
 import writing_scores
 
 ROOT=Path(__file__).parent
+# Some older installations have an independent PLC extension. A clean install
+# has neither file and keeps the standalone project's routes disabled.
+plc_api=None
+if (ROOT/'plc_lab'/'api.py').is_file() and (ROOT/'static'/'plc-lab.js').is_file():
+    from plc_lab import api as plc_api
 DATA=Path(os.getenv('DATA_DIR', str(ROOT/'data')))
 DATA.mkdir(parents=True,exist_ok=True)
 (DATA/'files').mkdir(exist_ok=True)
@@ -92,6 +99,7 @@ def init():
         writing_scores.migrate(c)
         writing_studio.migrate(c)
         design_arena.migrate(c)
+        if plc_api:plc_api.migrate(c)
         adaptive_practice.migrate(c)
         columns={row['name'] for row in c.execute('PRAGMA table_info(submissions)')}
         if 'returned' not in columns:c.execute('ALTER TABLE submissions ADD COLUMN returned INTEGER NOT NULL DEFAULT 0')
@@ -344,7 +352,9 @@ async def save_upload(file,extensions,limit):
                 if size>limit:raise HTTPException(413,'文件不能超过3 MB' if limit==LIMIT else (f'文件不能超过{limit//1_000_000} MB' if limit%1_000_000==0 else f'文件不能超过 {limit//1024//1024} MiB'))
                 f.write(chunk)
         if not size:raise HTTPException(400,'不能上传空文件')
-        if ext=='.pdf' and not path.read_bytes()[:5]==b'%PDF-':raise HTTPException(400,'不是有效PDF文件')
+        if ext=='.pdf':
+            with path.open('rb') as stream:
+                if stream.read(5)!=b'%PDF-':raise HTTPException(400,'不是有效PDF文件')
         if ext in ('.docx','.pptx'):
             try:
                 with zipfile.ZipFile(path) as z:
@@ -496,16 +506,28 @@ def submission_deletable(c,s):
 def assignments(u=Depends(current)):
     with db() as c:
         result=[dict(r) for r in c.execute("SELECT * FROM assignments WHERE deleted_at='' ORDER BY id DESC")]
+        submissions={r['assignment_id']:dict(r) for r in c.execute("""
+            SELECT s.assignment_id,s.id,s.filename,s.created,s.status,s.score,s.feedback,s.published,
+                   s.returned,s.return_reason,s.returned_at,s.appeal_reason,coalesce(s.ai_json,'')<>'' AS ai_json
+            FROM submissions s JOIN assignments a ON s.assignment_id=a.id
+            WHERE s.user_id=? AND a.deleted_at=''""",(u['id'],))}
+        rounds={}
+        for row in c.execute("""SELECT w.submission_id,w.round_no,w.teacher_score,w.grade_published
+                FROM writing_rounds w JOIN assignments a ON a.id=w.assignment_id
+                WHERE w.user_id=? AND a.deleted_at='' ORDER BY w.assignment_id,w.round_no""",(u['id'],)):
+            rounds.setdefault(row['submission_id'],[]).append(row)
         for a in result:
             a['rubric']=json.loads(a['rubric'])
             a['round_weights']=json.loads(a['round_weights']);a['stage_rubrics']=json.loads(a['stage_rubrics'])
-            s=c.execute('SELECT id,filename,created,status,score,feedback,published,returned,return_reason,returned_at,appeal_reason,ai_json FROM submissions WHERE assignment_id=? AND user_id=?',(a['id'],u['id'])).fetchone()
+            s=submissions.get(a['id'])
             a['submission']=dict(s) if s else None
             if s and a['workflow']:
-                a['grading']=writing_scores.aggregate(c,s['id'],public=True)
-                a['round_scores']=[{'round_no':r['round_no'],'score':r['teacher_score'] if r['grade_published'] or s['published'] else None} for r in c.execute('SELECT * FROM writing_rounds WHERE submission_id=? ORDER BY round_no',(s['id'],))]
+                rows=rounds.get(s['id'],[])
+                a['grading']=writing_scores.summarize(a['round_weights'],rows,s['published'],public=True)
+                a['round_scores']=[{'round_no':r['round_no'],'score':r['teacher_score'] if r['grade_published'] or s['published'] else None} for r in rows]
             if s:
                 a['submission'].pop('ai_json')
+                a['submission'].pop('assignment_id')
                 a['submission']['can_delete']=u['role']=='student' and submission_deletable(c,s)
             if s and not s['published']:
                 a['submission'].update(score=None,feedback='')
@@ -969,16 +991,39 @@ course_access.register(app,globals())
 writing_scores.register(app,globals())
 writing_studio.register(app,globals())
 design_arena.register(app,globals())
+if plc_api:plc_api.register(app,globals())
 
 import english_course
 english_course.register(app,db,current,teacher,lambda *args: ai_call(*args),ai_settings,throttle,DATA)
 
-app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
+@lru_cache(maxsize=128)
+def asset_digest(path,mtime_ns,size,ctime_ns):
+    # Keep only the short fingerprint. Replacing a file invalidates its cache key.
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+def asset_version(path):
+    stat=path.stat()
+    return asset_digest(path,stat.st_mtime_ns,stat.st_size,stat.st_ctime_ns)
+
+class PublicAssets(StaticFiles):
+    async def get_response(self,path,scope):
+        response=await super().get_response(path,scope)
+        if response.status_code in (200,304) and re.fullmatch(r'[A-Za-z0-9_-]+\.(?:js|css)',path):
+            version=Request(scope).query_params.get('v')
+            if version and version==asset_version(Path(self.directory)/path):
+                response.headers['Cache-Control']='public, max-age=31536000, immutable'
+            else:
+                response.headers['Cache-Control']='no-cache'
+        return response
+
+app.mount('/static',GZipMiddleware(PublicAssets(directory=ROOT/'static'),minimum_size=1024,compresslevel=5),name='static')
 @app.get('/')
 def index():
     template=(ROOT/'static'/'index.html').read_text()
+    if plc_api and '/static/plc-lab.js' not in template:
+        template=template.replace('</body>','<script src="/static/plc-lab.js"></script></body>')
     def version(match):
-        name=match.group(2);digest=hashlib.sha256((ROOT/'static'/name).read_bytes()).hexdigest()[:16]
+        name=match.group(2);digest=asset_version(ROOT/'static'/name)
         return f'{match.group(1)}="/static/{name}?v={digest}"'
     template=re.sub(r'(src|href)="/static/([A-Za-z0-9_-]+\.(?:js|css))(?:\?[^"]*)?"',version,template)
     return HTMLResponse(template,headers={'Cache-Control':'no-cache'})

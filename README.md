@@ -1,28 +1,23 @@
-> 新增四轮论文写作陪练：四轮分别评分、教师配置权重、跨轮追踪与讲评PPT。使用和升级说明见 [WRITING_WORKFLOW.md](WRITING_WORKFLOW.md)。
+# 智学工坊 · 课程与运维指南
 
-> 英语模块已升级为千问连续语音。升级及填写API说明见 [ENGLISH_REALTIME.md](ENGLISH_REALTIME.md)，无须安装本地语音模型。
+| 入口 | 当前功能 | 说明 |
+| --- | --- | --- |
+| 学术论文写作 | 课件、自适应练习、论文提交、AI 反馈、教师核验、分轮成绩和学习档案 | [教学单元](PPT_CURRICULUM.md) · [题库](ADAPTIVE_PRACTICE.md) · [四轮写作](WRITING_WORKFLOW.md) · [教师工作台](WRITING_STUDIO.md) |
+| 机械工程专业英语 | 话题对话、连续语音、练习记录和口语评价 | [语音配置](ENGLISH_REALTIME.md) |
+| 智能装备基础 | 保留选课与留言，课程内容待建设 | [课程社区](COURSE_COMMUNITY.md) |
+| 智能制造课程设计 | 五子棋教学、算法竞赛、机器人下棋和机械臂运动控制 | [评测机与竞赛](DESIGN_ARENA.md) |
+| 账户与教务 | 学生与教师登录、邀请码、课程授权、学生档案、留言和找回密码 | [管理指南](COURSE_ADMIN.md) · [访客预览](GUEST_MODE.md) |
 
-# 智学工坊 · 四课程教学平台
+无人车与 PLC 是独立安装的扩展。升级时保留已有模块，新安装不附带这些组件。PLC 需要同时具备 `plc_lab/api.py` 和 `static/plc-lab.js`。独立设备监控服务不依赖教学账号，也不在教学门户增加入口。
 
-更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+## 安装与维护
 
-新增[五子棋模型竞赛](DESIGN_ARENA.md)：模型上传、独立隔离评测、版本对比、排名和棋谱复盘；正式跑分须先配置评测机。
+- 初装请在 Ubuntu 根用户终端运行 `bash install.sh`，设置教师密码并启用 HTTPS。
+- 升级前核对扩展与备份，确认没有进行中的批改、口语通话或评测，在维护时段更新主分支后运行 `bash upgrade.sh`。该脚本会暂时停止教学服务。
+- 使用 `python3 deploy/inspect-site.py` 只读查看目录占用和大文件。使用 `systemctl show writing-class -p MemoryCurrent -p MemoryPeak` 单独核对服务内存。备份、论文和预览图应分别核实用途。
+- 图文批改和上传检查共用一个排版位置。每次渲染在独立进程中完成，提交给 AI 之前释放解析器的内存。排版时间取决于文档大小和排队情况。
 
-新增[四轮写作工作台](WRITING_STUDIO.md)：阶段量规、原文与反馈对照、批量成绩确认、班级交付清单与个人学习档案下载。
-
-新增[学生管理、课程邀请码和四轮成绩](COURSE_ADMIN.md)：注册填写电话，按课程授权，教师删除重复账号、标记AI科研PPT分享并设置四轮成绩权重。
-
-2026-11-10：[八个PPT目录与网页题库已对齐](PPT_CURRICULUM.md)，现有网站升级时自动更新单元标题与简介，并保留历史数据。
-
-新增[640题与30题限时练习](ADAPTIVE_PRACTICE.md)：首次跨八单元随机，后续自动补弱；每题10秒，整轮完成才记录，支持教师删除与重置。
-
-课程门户包含：学术论文写作、机械工程专业英语、智能装备基础、智能制造课程设计。论文写作支持四轮递进陪练、教师核验与讲评PPT；专业英语支持千问实时语音对话；智能装备基础保留入口；智能制造课程设计接入AI五子棋案例。学生使用课程邀请码注册，统一登录。
-
-- **已有网站升级**：执行 `git pull --ff-only` 后运行 `bash upgrade.sh`，详见 `WRITING_WORKFLOW.md`。保留现有账号、作业、课件和成绩。
-- **第一次安装**：Ubuntu root终端运行 `bash install.sh`，安装时自行设置教师密码，默认账号teacher。
-- **GitHub托管**：参阅 `GITHUB.md`。代码与学生数据分开，仓库建议设为私有。
-- **AI接口**：https://api.deepseek.com，模型deepseek-flash，密钥仅在服务器后台配置。真实API待配置后联调。
-- **先测试**：当前HTTP站点先使用测试账号和测试稿；正式教学前配置HTTPS。
+[代码与数据管理](GITHUB.md) · [更新记录](CHANGELOG.md)
 
 ## 运行位置
 

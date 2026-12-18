@@ -1,6 +1,6 @@
 """Render paper pages and validate a formal-review decision. No model keys here."""
 import os,re,shutil,subprocess,tempfile,math
-import asyncio
+import asyncio,json,sys,threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,57 +66,77 @@ DEFAULT_STANDARD='''以本次作业要求为准；部分章节练习不要求完
 4. 段落、标点、符号、术语与语言表达是否存在多处明确规范性错误。
 未提供学校/期刊模板时，不按某一固定字体、字号、行距、页边距或固定IMRaD结构退回。不得凭图片怀疑数据造假或AI代写。'''
 
+# Upload checks, previews and queued reviews share a single render slot.
+# Release native image/PDF allocations before waiting on the remote AI service.
+_RENDER_SLOT=threading.Lock()
+
 @contextmanager
 def prepare_document(path,measure_only=False):
-    """Measure real pages and body text before rendering images or calling AI."""
-    import pymupdf as fitz
-    source=Path(path)
     with tempfile.TemporaryDirectory(prefix='paper-review-') as tmp:
-        work=Path(tmp);pdf=source;warnings=[]
-        if source.suffix.lower()=='.docx':
-            body,chars=word_body(source)
-            soffice=shutil.which('libreoffice') or shutil.which('soffice')
-            if not soffice:
-                check_explicit_breaks(body)
-                raise ValueError('服务器缺少Word排版组件，请完成v1.2升级安装或改交PDF')
-            # Isolated profile; macros disabled, automatic external-link updates disabled.
-            profile=work/'lo-profile';(profile/'user').mkdir(parents=True)
-            (profile/'user'/'registrymodifications.xcu').write_text('''<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>''')
-            safe=work/'submission.docx';shutil.copyfile(source,safe)
+        work=Path(tmp)
+        with _RENDER_SLOT:
             try:
-                result=subprocess.run([soffice,'-env:UserInstallation='+profile.as_uri(),'--headless','--nologo','--nodefault','--norestore','--convert-to','pdf:writer_pdf_Export','--outdir',str(work),str(safe)],capture_output=True,timeout=100,check=False)
-            except subprocess.TimeoutExpired:raise ValueError('Word排版超时，请改交PDF或联系教师')
-            pdf=work/'submission.pdf'
-            if result.returncode or not pdf.exists():raise ValueError('Word排版转换失败，请改交PDF或联系教师')
-            warnings.append('Word按服务器字体重新排版；具体字号、分页和字体效果可能与学生电脑不同，不据此自动退回')
+                job=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--render',
+                                    str(Path(path).resolve()),str(work),'measure' if measure_only else 'review'],
+                                   stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                   timeout=150,check=False)
+            except subprocess.TimeoutExpired:
+                raise ValueError('排版或渲染超时，请改交精简的 PDF') from None
+            result=work/'result.json'
+            if job.returncode or not result.exists():raise ValueError('文档转换暂时不可用，请稍后再试')
+            data=json.loads(result.read_text(encoding='utf-8'))
+            if 'limit' in data:raise DocumentLimit(data['limit'])
+            if 'error' in data:raise ValueError(data['error'])
+        yield data['document']
+
+def _render(source,work,measure_only):
+    import pymupdf as fitz
+    pdf=source;warnings=[]
+    if source.suffix.lower()=='.docx':
+        body,chars=word_body(source)
+        soffice=shutil.which('libreoffice') or shutil.which('soffice')
+        if not soffice:
+            check_explicit_breaks(body)
+            raise ValueError('服务器缺少Word排版组件，请完成v1.2升级安装或改交PDF')
+        # Isolated profile; macros disabled, automatic external-link updates disabled.
+        profile=work/'lo-profile';(profile/'user').mkdir(parents=True)
+        (profile/'user'/'registrymodifications.xcu').write_text('''<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>''')
+        safe=work/'submission.docx';shutil.copyfile(source,safe)
         try:
-            document=fitz.open(pdf)
-        except Exception:raise ValueError('PDF无法解析，请检查文件或联系教师')
-        with document:
-            if document.needs_pass:raise ValueError('加密PDF无法预审，请提交未加密版本')
-            count=len(document)
-            if count<1:raise ValueError('文档没有可读页面')
-            check_limits(pages=count)
-            if measure_only and source.suffix.lower()=='.docx':
-                yield None
-                return
-            texts=[page.get_text() or '' for page in document]
-            # Exclude visual line wrapping and synthetic page labels.
-            if source.suffix.lower()!='.docx':
-                chars=sum(len(t.replace('\n','').replace('\r','')) for t in texts)
-                check_limits(chars=chars)
-            if measure_only:
-                yield None
-                return
-            pages=[]
-            for index,page in enumerate(document):
-                if page.rect.width<=0 or page.rect.height<=0:raise ValueError('存在无效页面')
-                scale=min(2.0,1600/max(page.rect.width,page.rect.height))
-                pix=page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False,colorspace=fitz.csRGB)
-                image=work/f'page-{index+1:03}.jpg';pix.save(image,jpg_quality=88)
-                pages.append({'page_no':index+1,'text':texts[index], 'image_path':str(image)})
-            text='\n'.join(f"[第{p['page_no']}页]\n{p['text']}" for p in pages)
-            yield {'text':text,'pages':pages,'page_count':count,'char_count':chars,'complete':True,'warnings':warnings,'word_rendered':source.suffix.lower()=='.docx'}
+            result=subprocess.run([soffice,'-env:UserInstallation='+profile.as_uri(),'--headless','--nologo','--nodefault','--norestore','--convert-to','pdf:writer_pdf_Export','--outdir',str(work),str(safe)],capture_output=True,timeout=100,check=False)
+        except subprocess.TimeoutExpired:raise ValueError('Word排版超时，请改交PDF或联系教师')
+        pdf=work/'submission.pdf'
+        if result.returncode or not pdf.exists():raise ValueError('Word排版转换失败，请改交PDF或联系教师')
+        warnings.append('Word按服务器字体重新排版；具体字号、分页和字体效果可能与学生电脑不同，不据此自动退回')
+    try:
+        document=fitz.open(pdf)
+    except Exception:raise ValueError('PDF无法解析，请检查文件或联系教师')
+    with document:
+        if document.needs_pass:raise ValueError('加密PDF无法预审，请提交未加密版本')
+        count=len(document)
+        if count<1:raise ValueError('文档没有可读页面')
+        check_limits(pages=count)
+        if measure_only and source.suffix.lower()=='.docx':
+            return None
+        texts=[page.get_text() or '' for page in document]
+        # Exclude visual line wrapping and synthetic page labels.
+        if source.suffix.lower()!='.docx':
+            chars=sum(len(t.replace('\n','').replace('\r','')) for t in texts)
+            check_limits(chars=chars)
+        if measure_only:
+            return None
+        pages=[]
+        for index,page in enumerate(document):
+            if page.rect.width<=0 or page.rect.height<=0:raise ValueError('存在无效页面')
+            scale=min(2.0,1600/max(page.rect.width,page.rect.height))
+            pix=page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False,colorspace=fitz.csRGB)
+            image=work/f'page-{index+1:03}.jpg';pix.save(image,jpg_quality=88)
+            del pix
+            fitz.TOOLS.store_shrink(100)
+            pages.append({'page_no':index+1,'text':texts[index], 'image_path':str(image)})
+        text='\n'.join(f"[第{p['page_no']}页]\n{p['text']}" for p in pages)
+        return {'text':text,'pages':pages,'page_count':count,'char_count':chars,'complete':True,'warnings':warnings,'word_rendered':source.suffix.lower()=='.docx'}
+
 
 CATEGORIES={'structure':'结构与章节','figure_caption':'图表题注与编号','axes_units':'坐标、单位与图例','citation_format':'引用与文献格式','paragraph_layout':'段落与排版','expression':'表达与标点','academic_tone':'学术语言'}
 SCORING_PROMPT='''此外，请依据教师的 assignment 作业要求、grading_instructions 评分说明和 rubric
@@ -207,3 +227,14 @@ FORMAL_PROMPT='''你是研究生学术论文写作课程的形式预审助教。
 检查范围仅为本次作业要求下的学术论文形式规范，以及图表可读性、题注、坐标单位、图例与正文对应。按课程标准检查，不替教师判定学术创新、研究真实性、造假或AI代写。对缺少模板的稿件不得自设固定字体、字号、行距和页边距。对于部分章节作业，不要求完整论文结构。扫描模糊、图片小字读不清、证据不足、文献真实性未核查均不能据此判论文不合格。Word为服务器转换排版，不因分页/字体差异退回。
 仅返回JSON对象。formal_check:{decision:pass/revise/manual,confidence:0至1,readable:bool,issues:[{page:准确页码整数,location:具体段落/图号/表号,category:structure/figure_caption/axes_units/citation_format/paragraph_layout/expression/academic_tone,severity:major/minor,problem:具体问题,change:可操作修改要求,evidence_type:text/visual,quote:原文逐字引用(文字证据必填),evidence:图像问题的可见现象描述}]}。
 错误须分别可定位，不能把同一错误重复拆分以凑数。major代表明确影响形式合格的错误；minor为一般建议。多处有依据的形式问题选revise，基本满足本次要求选pass，不确定选manual。summary为中文总结，reference_note说明未核实文献真实性。issues保持空数组，dimensions按下文评分协议输出；形式预审本身不生成最终成绩。不得输出Markdown代码围栏。'''
+
+
+if __name__=='__main__' and len(sys.argv)==5 and sys.argv[1]=='--render':
+    work=Path(sys.argv[3])
+    try:
+        payload={'document':_render(Path(sys.argv[2]),work,sys.argv[4]=='measure')}
+    except DocumentLimit as exc:
+        payload={'limit':str(exc)}
+    except ValueError as exc:
+        payload={'error':str(exc)}
+    (work/'result.json').write_text(json.dumps(payload,ensure_ascii=False),encoding='utf-8')

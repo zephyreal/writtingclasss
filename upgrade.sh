@@ -16,7 +16,7 @@ trap 'systemctl start writing-class || true' EXIT
 backup_paths=(opt/writing-class/app.py opt/writing-class/seed.py opt/writing-class/manage.py opt/writing-class/static opt/writing-class/requirements.txt var/lib/writing-class)
 if [ -f /opt/writing-class/review_pipeline.py ]; then backup_paths+=(opt/writing-class/review_pipeline.py); fi
 if [ -d /opt/writing-class/course_assets ]; then backup_paths+=(opt/writing-class/course_assets); fi
-for optional in gp_mpc_racing arena design_arena.py arena_engine.py writing_studio.py writing_scores.py course_access.py adaptive_practice.py practice_bank.py question_bank writing_workflow.py writing_slides.py paper_queue.py english_course.py english_speech.py vendor; do
+for optional in gp_mpc_racing plc_lab arena design_arena.py arena_engine.py writing_studio.py writing_scores.py course_access.py adaptive_practice.py practice_bank.py question_bank writing_workflow.py writing_slides.py paper_queue.py english_course.py english_speech.py vendor; do
     if [ -e "/opt/writing-class/$optional" ]; then backup_paths+=("opt/writing-class/$optional"); fi
 done
 tar -czf "$UPDATE_BACKUP" -C / "${backup_paths[@]}"

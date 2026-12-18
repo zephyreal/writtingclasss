@@ -73,7 +73,8 @@ document.addEventListener('click',e=>{
 
 const reviewBeforeIssueQueue=views.review;
 views.review=async()=>{
- const base=await reviewBeforeIssueQueue(),pending=await api('/teacher/writing/issues'),issues=pending.issues||[];
+ const [base,pending]=await Promise.all([reviewBeforeIssueQueue(),api('/teacher/writing/issues')]);
+ const issues=pending.issues||[];
  return {html:heading('需要核验的意见',`待处理 ${issues.length} 条。确认或驳回会保留教师理由，不改写原始AI结果或已发布成绩。`)+`<section class="card" style="margin-bottom:20px">${issues.length?`<div class="actions"><label class="issue-select"><input id="issue-all" type="checkbox">全选当前列表</label><button id="issue-confirm-batch" class="primary" disabled>批量确认有效（0）</button></div>`+issues.map((x,index)=>`<div class="issue-pick-row"><input type="checkbox" data-pick-issue="${index}" aria-label="选择${esc(x.name)}第${x.round_no}轮的第${index+1}条意见"><details class="writing-more"><summary>${esc(x.name)} · 第${x.round_no}轮 · ${esc(x.issue.problem)}</summary><p>${esc(x.title)} · ${esc(x.student_no)}</p><a href="/api/writing/rounds/${x.round_id}/file">查看本轮原稿</a><blockquote>${esc(x.issue.quote||'未提供原文')}</blockquote><p>AI建议：${esc(x.issue.suggestion)}</p><p>量规：${esc(x.issue.criterion||'未关联')}</p><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="confirmed">确认有效</button><button data-issue-review="${x.round_id}" data-issue-id="${esc(x.issue.id)}" data-decision="dismissed">驳回意见</button></details></div>`).join(''):'<p class="muted">当前没有需要核验的意见。</p>'}${pending.rounds_scanned===pending.scan_limit?'<p class="note">当前扫描最近500次检查；更早记录可在对应学生稿件中核查。</p>':''}</section>`+base.html,bind(){
   base.bind?.();
   bindIssueReviewControls();

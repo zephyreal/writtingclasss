@@ -429,3 +429,27 @@ def test_entry_page_versions_assets_by_content(tmp_path,monkeypatch):
     (folder/'app.js').write_text('second')
     two=client().get('/')
     assert 'app.js?v='+a.hashlib.sha256(b'second').hexdigest()[:16] in two.text and one.text!=two.text
+
+def test_static_cache_only_for_matching_public_assets():
+    import re
+    a.asset_digest.cache_clear()
+    web=client()
+    home=web.get('/')
+    path=re.search(r'src="(/static/app\.js\?v=[a-f0-9]+)"',home.text).group(1)
+    misses=a.asset_digest.cache_info().misses
+    assert web.get('/').text==home.text and a.asset_digest.cache_info().misses==misses
+    res=web.get(path,headers={'Accept-Encoding':'gzip'})
+    assert 'immutable' in res.headers['cache-control'] and res.headers['content-encoding']=='gzip'
+    assert res.content==(a.ROOT/'static'/'app.js').read_bytes()
+    assert web.get('/static/app.js?v=old').headers['cache-control']=='no-cache'
+    assert web.get('/api/me').headers['cache-control']=='no-store'
+
+def test_optional_plc_navigation_is_versioned_once(tmp_path,monkeypatch):
+    folder=tmp_path/'static';folder.mkdir()
+    (folder/'plc-lab.js').write_text('views.plc=async()=>{}')
+    monkeypatch.setattr(a,'ROOT',tmp_path)
+    monkeypatch.setattr(a,'plc_api',object())
+    for tag in ('','<script src="/static/plc-lab.js?v=old"></script>'):
+        (folder/'index.html').write_text('<body>'+tag+'</body>')
+        html=a.index().body.decode()
+        assert html.count('/static/plc-lab.js?v=')==1 and '?v=old' not in html
