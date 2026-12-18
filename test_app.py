@@ -465,6 +465,21 @@ def test_entry_page_versions_assets_by_content(tmp_path,monkeypatch):
     two=client().get('/')
     assert 'app.js?v='+a.hashlib.sha256(b'second').hexdigest()[:16] in two.text and one.text!=two.text
 
+def test_optional_plc_entry_and_separate_stylesheet(tmp_path,monkeypatch):
+    folder=tmp_path/'static';folder.mkdir()
+    (folder/'index.html').write_text('<head></head><body></body>')
+    (folder/'plc-lab.js').write_text('views.plc=async()=>{}')
+    monkeypatch.setattr(a,'ROOT',tmp_path)
+    monkeypatch.setattr(a,'plc_api',None)
+    assert 'plc-lab' not in client().get('/').text
+    monkeypatch.setattr(a,'plc_api',object())
+    html=client().get('/').text
+    assert 'plc-lab.js?v=' in html and 'plc-lab.css' not in html
+    (folder/'plc-lab.css').write_text('.plc-intro{}')
+    html=client().get('/').text
+    assert html.count('plc-lab.js?v=')==1 and html.count('plc-lab.css?v=')==1
+    assert html.index('plc-lab.css')<html.index('</head>')
+
 def test_static_cache_only_for_matching_public_assets():
     import re
     a.asset_digest.cache_clear()

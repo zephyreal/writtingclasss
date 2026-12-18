@@ -23,6 +23,11 @@ for(const f of ['app.js','english.js','teacher-writing.js','writing-workflow.js'
  vm.runInContext(`views.vehicle=async()=>{throw Error('private vehicle view called')}`,ctx);
  await vm.runInContext(`show('vehicle')`,ctx);
  assert(node('#content').innerHTML.includes('非实时仿真'));
+ assert(!node('#nav').innerHTML.includes('PLC虚拟调试'));
+ vm.runInContext(`views.plc=async()=>{throw Error('private PLC view called')};selectCourse('design','plc')`,ctx);
+ assert(node('#nav').innerHTML.includes('PLC虚拟调试'));
+ assert(node('#content').innerHTML.includes('数字孪生'));
+ assert(!node('#content').innerHTML.includes('<iframe'));
  await vm.runInContext(`selectCourse('writing','messages')`,ctx);
  assert(node('#content').innerHTML.includes('虚构留言示例'));
  vm.runInContext('guestLogin()',ctx);

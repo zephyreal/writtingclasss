@@ -2,6 +2,8 @@ const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert');
 let formValues={};const nodes=new Map(),clicks=[];function node(s){if(!nodes.has(s))nodes.set(s,{textContent:'',innerHTML:'',hidden:false,value:'',style:{},listeners:{},addEventListener(k,f){this.listeners[k]=f},showModal(){},close(){}});return nodes.get(s)}
 const ctx=vm.createContext({document:{querySelector:node,querySelectorAll:()=>[],addEventListener:(name,fn)=>{if(name==='click')clicks.push(fn)}},fetch:async()=>({ok:false,status:401,json:async()=>({})}),setTimeout,clearTimeout,console,FormData:class{get(k){return formValues[k]}},confirm:()=>false});
 for(const file of ['app.js','english.js','teacher-writing.js','writing-workflow.js'])vm.runInContext(fs.readFileSync(__dirname+'/static/'+file,'utf8'),ctx);
+// A cached course-admin.js assigns this global before showing the grading form.
+vm.runInContext("'use strict';openWritingReview=async function(sid){return sid}",ctx);
 ctx.assignment={id:2,title:'研究问题 <script>',instructions:'科研写作',workflow:1,deadline:'',rubric:[]};
 vm.runInContext("user={role:'student'};api=async()=>[assignment]",ctx);
 (async()=>{

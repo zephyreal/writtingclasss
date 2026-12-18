@@ -62,6 +62,8 @@ views.assignments=async()=>{
  }}
 };
 
+// Older course-admin.js assigns this name in strict mode during a rolling update.
+var openWritingReview;
 const legacyOpenReview=openReview;
 openReview=function(s){if(!s.ai?.workflow && !s.workflow)return legacyOpenReview(s);return busy(()=>openWritingReview(s.id))()};
 

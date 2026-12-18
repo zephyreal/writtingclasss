@@ -1008,6 +1008,8 @@ def index():
     template=(ROOT/'static'/'index.html').read_text()
     if plc_api and '/static/plc-lab.js' not in template:
         template=template.replace('</body>','<script src="/static/plc-lab.js"></script></body>')
+    if plc_api and (ROOT/'static'/'plc-lab.css').is_file() and '/static/plc-lab.css' not in template:
+        template=template.replace('</head>','<link rel="stylesheet" href="/static/plc-lab.css"></head>')
     def version(match):
         name=match.group(2);digest=asset_version(ROOT/'static'/name)
         return f'{match.group(1)}="/static/{name}?v={digest}"'

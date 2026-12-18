@@ -28,6 +28,14 @@ install -d -m 755 /opt/writing-class/vendor
 cp -r "$UPDATE_SOURCE/vendor/." /opt/writing-class/vendor/
 install -d /opt/writing-class/arena
 cp -r "$UPDATE_SOURCE/arena/." /opt/writing-class/arena/
+# Older PLC installers appended one minified rule block to the platform CSS.
+# Keep it with the optional extension before copying the platform stylesheet.
+static_dir=/opt/writing-class/static
+if [ -f /opt/writing-class/plc_lab/api.py ] && [ -f "$static_dir/plc-lab.js" ] &&
+   [ ! -e "$static_dir/plc-lab.css" ] && grep -q '^\.plc-intro{' "$static_dir/style.css"; then
+    grep '^\.plc-intro{' "$static_dir/style.css" > "$static_dir/plc-lab.css"
+    chmod 644 "$static_dir/plc-lab.css"
+fi
 cp -r "$UPDATE_SOURCE/static/." /opt/writing-class/static/
 install -d -m 755 /opt/writing-class/course_assets
 cp -r "$UPDATE_SOURCE/course_assets/." /opt/writing-class/course_assets/
@@ -40,6 +48,27 @@ fi
 systemctl start writing-class
 for attempt in 1 2 3 4 5 6 7 8; do
     if curl -fsS http://127.0.0.1:8000/healthz; then
+        if [ -f /opt/writing-class/plc_lab/api.py ] && [ -f "$static_dir/plc-lab.js" ]; then
+            if ! /opt/writing-class/.venv/bin/python - <<'PY_PLC'
+from pathlib import Path
+import urllib.request, urllib.error
+base='http://127.0.0.1:8000'
+with urllib.request.urlopen(base+'/',timeout=5) as r: home=r.read().decode()
+assert '/static/plc-lab.js' in home, 'PLC 导航未加载'
+if Path('static/plc-lab.css').is_file():
+    assert '/static/plc-lab.css' in home, 'PLC 样式未加载'
+try:
+    urllib.request.urlopen(base+'/api/plc/runs',timeout=5)
+except urllib.error.HTTPError as e:
+    assert e.code==401, 'PLC 未登录访问返回异常'
+else:
+    raise RuntimeError('PLC 接口应要求用户登录')
+PY_PLC
+            then
+                echo 'PLC 模块检查失败，本次升级不能判为成功'
+                break
+            fi
+        fi
         if [ -f /opt/writing-class/gp_mpc_racing/integrated.py ]; then
             if ! /opt/writing-class/.venv/bin/python - <<'PY_CHECK'
 import urllib.request
