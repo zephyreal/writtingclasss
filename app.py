@@ -841,20 +841,6 @@ def ai_usage(u=Depends(teacher)):
         totals=dict(c.execute('SELECT COALESCE(SUM(input_tokens),0) input_tokens,COALESCE(SUM(output_tokens),0) output_tokens,COALESCE(SUM(local_cache),0) local_reuses,COUNT(*) requests FROM ai_usage').fetchone())
     return {'totals':totals,'records':rows}
 
-def extract(path):
-    p=Path(path)
-    if p.suffix=='.docx':
-        from docx import Document
-        d=Document(p);text='\n'.join([r.text for r in d.paragraphs]+[' | '.join(c.text for c in r.cells) for t in d.tables for r in t.rows])
-    else:
-        from pypdf import PdfReader
-        r=PdfReader(p)
-        if len(r.pages)>150:raise ValueError('PDF超过150页，请拆分作业')
-        text='\n'.join(page.extract_text() or '' for page in r.pages)
-    if len(text.strip())<50:raise ValueError('文档可提取文字不足；扫描PDF请转换为文字型PDF或DOCX')
-    if len(text)>60000:raise ValueError('文档超过60000字符，请拆分后提交；未进行截断评分')
-    return text
-
 def run_review(sid):
     with db() as c:
         workflow=c.execute('SELECT a.workflow FROM assignments a JOIN submissions s ON s.assignment_id=a.id WHERE s.id=?',(sid,)).fetchone()

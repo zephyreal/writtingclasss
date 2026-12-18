@@ -6,7 +6,7 @@ import httpx
 from contextlib import ExitStack
 from urllib.parse import urlparse
 from review_pipeline import AIRequestError, AIResponseError, DocumentLimit
-from review_pipeline import preflight, return_oversize, check_limits, word_body, check_explicit_breaks
+from review_pipeline import preflight, return_oversize, check_limits, read_document_text
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -144,21 +144,8 @@ def resume_failed_rounds():
 class NoReadableText(ValueError):pass
 
 def text_document(path):
-    if Path(path).suffix.lower()=='.docx':
-        body,chars=word_body(path)
-        check_explicit_breaks(body)
-        text='\n'.join(p.text or '' for p in body.xpath('.//w:p'))
-        pages=[]
-    else:
-        from pypdf import PdfReader
-        reader=PdfReader(path)
-        if reader.is_encrypted:raise ValueError('加密文档')
-        check_limits(pages=len(reader.pages))
-        pages=[{'page_no':i,'text':p.extract_text() or ''} for i,p in enumerate(reader.pages,1)]
-        text='\n'.join(p['text'] for p in pages)
-        chars=len(text.replace('\n','').replace('\r',''))
-        check_limits(chars=chars)
-    document={'text':text,'pages':pages,'char_count':chars,'warnings':[TEXT_NOTE],'complete':True}
+    document=read_document_text(path)
+    document['warnings']=[TEXT_NOTE]
     check_text(document)
     return document
 

@@ -359,6 +359,41 @@ def test_long_pdf_reports_actual_length(tmp_path):
     with pytest.raises(ValueError,match='21 页'):
         with prepare_document(path):pass
 
+def test_text_fallback_in_worker_retains_limits_and_cleans_up(tmp_path,monkeypatch):
+    import pymupdf
+    from review_pipeline import read_document_text,DocumentLimit
+    monkeypatch.setattr(tempfile,'tempdir',str(tmp_path))
+    path=tmp_path/'paper.pdf'
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((30,60),'First page')
+        pdf.new_page().insert_text((30,60),'Second page')
+        pdf.save(path)
+    result=read_document_text(path)
+    assert result['complete'] and result['char_count']==len('First pageSecond page')
+    assert [p['page_no'] for p in result['pages']]==[1,2]
+    assert 'First page' in result['text'] and 'Second page' in result['text']
+    word=tmp_path/'too-long.docx'
+    document=Document();document.add_paragraph('a'*60001);document.save(word)
+    with pytest.raises(DocumentLimit,match='60001'):
+        read_document_text(word)
+    assert not list(tmp_path.glob('paper-review-*'))
+
+@pytest.mark.skipif(os.name!='posix',reason='Linux uses a private converter process group')
+def test_render_timeout_stops_descendants(tmp_path):
+    import sys
+    from review_pipeline import _run_worker
+    started=tmp_path/'started'
+    leaked=tmp_path/'late-write'
+    child=("from pathlib import Path;import time,sys;"
+           "Path(sys.argv[1]).touch();time.sleep(1.5);Path(sys.argv[2]).touch()")
+    parent=("import subprocess,sys,time;"
+            "subprocess.Popen([sys.executable,'-c',*sys.argv[1:]]);time.sleep(10)")
+    with pytest.raises(ValueError,match='超时'):
+        _run_worker([sys.executable,'-c',parent,child,str(started),str(leaked)],timeout=1)
+    assert started.exists()
+    time.sleep(1.7)
+    assert not leaked.exists()
+
 def test_multimodal_payload_usage_and_local_cache(monkeypatch,tmp_path):
     from PIL import Image
     t=teacher()

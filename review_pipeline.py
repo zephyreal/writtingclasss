@@ -1,6 +1,6 @@
 """Render paper pages and validate a formal-review decision. No model keys here."""
 import os,re,shutil,subprocess,tempfile,math
-import asyncio,json,sys,threading
+import asyncio,json,signal,sys,threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,6 +23,13 @@ def check_limits(pages=0,chars=0):
         raise DocumentLimit(f'共 {pages} 页，超过 {MAX_PAGES} 页上限 {pages-MAX_PAGES} 页')
     if chars>MAX_CHARS:
         raise DocumentLimit(f'正文共 {chars} 字符，超过 {MAX_CHARS} 字符上限 {chars-MAX_CHARS} 字符')
+
+def _count_pdf_text(chars,value,page_no,total_pages):
+    chars+=len(value.replace('\n','').replace('\r',''))
+    if chars>MAX_CHARS and page_no<total_pages:
+        raise DocumentLimit(f'前 {page_no} 页已有 {chars} 字符，超过 {MAX_CHARS} 字符上限')
+    check_limits(chars=chars)
+    return chars
 
 def word_body(path):
     from docx import Document
@@ -70,24 +77,64 @@ DEFAULT_STANDARD='''以本次作业要求为准；部分章节练习不要求完
 # Release native image/PDF allocations before waiting on the remote AI service.
 _RENDER_SLOT=threading.Lock()
 
+def _run_worker(args,timeout=150):
+    # On the Linux host the office converter inherits this private process group.
+    # Kill only that group on timeout, including any still-running soffice.bin.
+    posix=os.name=='posix'
+    with subprocess.Popen(args,start_new_session=posix,stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as job:
+        try:
+            return job.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if posix:
+                try:os.killpg(job.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            else:
+                job.kill()
+            job.wait()
+            raise ValueError('排版或渲染超时，请改交精简的 PDF') from None
+
 @contextmanager
-def prepare_document(path,measure_only=False):
+def _document_job(path,mode):
     with tempfile.TemporaryDirectory(prefix='paper-review-') as tmp:
         work=Path(tmp)
         with _RENDER_SLOT:
-            try:
-                job=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--render',
-                                    str(Path(path).resolve()),str(work),'measure' if measure_only else 'review'],
-                                   stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                   timeout=150,check=False)
-            except subprocess.TimeoutExpired:
-                raise ValueError('排版或渲染超时，请改交精简的 PDF') from None
+            code=_run_worker([sys.executable,str(Path(__file__).resolve()),'--render',
+                              str(Path(path).resolve()),str(work),mode])
             result=work/'result.json'
-            if job.returncode or not result.exists():raise ValueError('文档转换暂时不可用，请稍后再试')
+            if code or not result.exists():raise ValueError('文档转换暂时不可用，请稍后再试')
             data=json.loads(result.read_text(encoding='utf-8'))
             if 'limit' in data:raise DocumentLimit(data['limit'])
             if 'error' in data:raise ValueError(data['error'])
         yield data['document']
+
+def prepare_document(path,measure_only=False):
+    return _document_job(path,'measure' if measure_only else 'review')
+
+def read_document_text(path):
+    # A failed conversion must not move the second parser into the web process.
+    with _document_job(path,'text') as document:
+        return document
+
+def _text_only(path):
+    pages=[]
+    if path.suffix.lower()=='.docx':
+        body,chars=word_body(path)
+        check_explicit_breaks(body)
+        text='\n'.join(p.text or '' for p in body.xpath('.//w:p'))
+    else:
+        from pypdf import PdfReader
+        reader=PdfReader(path)
+        if reader.is_encrypted:raise ValueError('加密文档')
+        count=len(reader.pages)
+        check_limits(pages=count)
+        chars=0
+        for i,page in enumerate(reader.pages,1):
+            value=page.extract_text() or ''
+            chars=_count_pdf_text(chars,value,i,count)
+            pages.append({'page_no':i,'text':value})
+        text='\n'.join(p['text'] for p in pages)
+    return {'text':text,'pages':pages,'char_count':chars,'complete':True}
 
 def _render(source,work,measure_only):
     import pymupdf as fitz
@@ -103,7 +150,9 @@ def _render(source,work,measure_only):
         (profile/'user'/'registrymodifications.xcu').write_text('''<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>''')
         safe=work/'submission.docx';shutil.copyfile(source,safe)
         try:
-            result=subprocess.run([soffice,'-env:UserInstallation='+profile.as_uri(),'--headless','--nologo','--nodefault','--norestore','--convert-to','pdf:writer_pdf_Export','--outdir',str(work),str(safe)],capture_output=True,timeout=100,check=False)
+            # Linux uses the enclosing worker's deadline for the whole process tree.
+            result=subprocess.run([soffice,'-env:UserInstallation='+profile.as_uri(),'--headless','--nologo','--nodefault','--norestore','--convert-to','pdf:writer_pdf_Export','--outdir',str(work),str(safe)],
+                                  timeout=None if os.name=='posix' else 100,check=False)
         except subprocess.TimeoutExpired:raise ValueError('Word排版超时，请改交PDF或联系教师')
         pdf=work/'submission.pdf'
         if result.returncode or not pdf.exists():raise ValueError('Word排版转换失败，请改交PDF或联系教师')
@@ -118,11 +167,16 @@ def _render(source,work,measure_only):
         check_limits(pages=count)
         if measure_only and source.suffix.lower()=='.docx':
             return None
-        texts=[page.get_text() or '' for page in document]
-        # Exclude visual line wrapping and synthetic page labels.
-        if source.suffix.lower()!='.docx':
-            chars=sum(len(t.replace('\n','').replace('\r','')) for t in texts)
-            check_limits(chars=chars)
+        texts=[]
+        is_word=source.suffix.lower()=='.docx'
+        if not is_word:chars=0
+        for page_no,page in enumerate(document,1):
+            value=page.get_text() or ''
+            if not is_word:
+                # Exclude line wrapping and synthetic page labels. Stop as soon
+                # as the actual text crosses the limit, before allocating images.
+                chars=_count_pdf_text(chars,value,page_no,count)
+            if not measure_only:texts.append(value)
         if measure_only:
             return None
         pages=[]
@@ -232,7 +286,9 @@ FORMAL_PROMPT='''你是研究生学术论文写作课程的形式预审助教。
 if __name__=='__main__' and len(sys.argv)==5 and sys.argv[1]=='--render':
     work=Path(sys.argv[3])
     try:
-        payload={'document':_render(Path(sys.argv[2]),work,sys.argv[4]=='measure')}
+        source=Path(sys.argv[2])
+        mode=sys.argv[4]
+        payload={'document':_text_only(source) if mode=='text' else _render(source,work,mode=='measure')}
     except DocumentLimit as exc:
         payload={'limit':str(exc)}
     except ValueError as exc:
