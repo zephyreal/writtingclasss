@@ -113,21 +113,32 @@ def u_published(c,row):
 
 def cohort(c,aid):
     import writing_workflow as w
-    a=w.assignment(c,aid);students=c.execute("SELECT u.id,u.name,u.student_no,m.ppt_presented,m.ppt_date,m.ppt_topic FROM users u JOIN course_memberships m ON m.user_id=u.id AND m.course_id='writing' AND m.active=1 WHERE u.role='student' AND u.deleted_at='' ORDER BY u.student_no").fetchall()
+    a=w.assignment(c,aid)
+    students=c.execute("""SELECT u.id,u.name,u.student_no,m.ppt_presented,m.ppt_date,m.ppt_topic,
+            s.id submission_id,s.status,s.published,s.returned FROM users u
+            JOIN course_memberships m ON m.user_id=u.id AND m.course_id='writing' AND m.active=1
+            LEFT JOIN submissions s ON s.assignment_id=? AND s.user_id=u.id
+            WHERE u.role='student' AND u.deleted_at='' ORDER BY u.student_no LIMIT 1001""",(aid,)).fetchall()
     if len(students)>1000:raise HTTPException(409,'班级人数超过当前清单上限，请先分课程管理')
-    result=[]
-    for s in students:
-        item=dict(s);submission=c.execute('SELECT * FROM submissions WHERE assignment_id=? AND user_id=?',(aid,s['id'])).fetchone();rounds=[];pending=0
-        for r in w.rows_for(c,aid,s['id']):
-            review=w.review_for(c,r) or {};count=sum(bool(i.get('needs_review')) and not i.get('dismissed') for i in review.get('issues',[]));pending+=count
-            rounds.append({'id':r['id'],'round_no':r['round_no'],'filename':r['filename'],'created':r['created'],'checked':bool(r['review_json']),
-                'teacher_score':r['teacher_score'],'stale_grade':not bool(submission and submission['published']) and r['teacher_score'] is not None and not grade_current(r,a),'grade_published':bool(r['grade_published']),'needs_review':count})
-        item.update(rounds=rounds,submission_id=submission['id'] if submission else None,status=submission['status'] if submission else '尚未提交',
-            published=bool(submission and submission['published']),grading=writing_scores.aggregate(c,submission['id']) if submission else None,
-            needs_review=pending,unconfirmed=0 if submission and submission['published'] else sum(r['checked'] and (r['teacher_score'] is None or r['stale_grade']) for r in rounds))
-        result.append(item)
+    roster={s['id']:dict(s,rounds=[],needs_review=0,published=bool(s['published']),returned=bool(s['returned']),status=s['status'] or '尚未提交') for s in students}
+    handled={tuple(row) for row in c.execute('''SELECT i.round_id,i.issue_id FROM writing_issue_reviews i
+        JOIN writing_rounds w ON w.id=i.round_id WHERE w.assignment_id=?''',(aid,))}
+    # Stream one review at a time, never loading the manuscript previews into the roster.
+    for r in c.execute('''SELECT id,user_id,round_no,filename,created,review_json,teacher_score,grade_published,
+            graded_policy,graded_revision,assignment_snapshot FROM writing_rounds
+            WHERE assignment_id=? ORDER BY user_id,round_no''',(aid,)):
+        item=roster.get(r['user_id'])
+        if not item:continue
+        count=sum(1 for _ in w.unverified(r,handled))
+        item['needs_review']+=count
+        item['rounds'].append({'id':r['id'],'round_no':r['round_no'],'filename':r['filename'],'created':r['created'],'checked':bool(r['review_json']),
+            'teacher_score':r['teacher_score'],'stale_grade':not item['published'] and r['teacher_score'] is not None and not grade_current(r,a),'grade_published':bool(r['grade_published']),'needs_review':count})
     a['rubric']=json.loads(a['rubric']);a['stage_rubrics']=json.loads(a['stage_rubrics']);a['round_weights']=json.loads(a['round_weights'])
-    return {'assignment':a,'students':result}
+    for item in roster.values():
+        rounds=item['rounds']
+        item['grading']=writing_scores.summarize(a['round_weights'],rounds,item['published']) if item['submission_id'] else None
+        item['unconfirmed']=0 if item['published'] else sum(r['checked'] and (r['teacher_score'] is None or r['stale_grade']) for r in rounds)
+    return {'assignment':a,'students':list(roster.values())}
 
 class Batch(BaseModel):
     action:Literal['draft','publish_rounds','publish_totals']

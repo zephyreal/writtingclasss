@@ -25,11 +25,15 @@ def migrate(c):
 def aggregate(c,sid,public=False):
     row=c.execute('SELECT a.round_weights,s.published FROM assignments a JOIN submissions s ON s.assignment_id=a.id WHERE s.id=?',(sid,)).fetchone()
     if not row:return None
-    ww=weights(json.loads(row['round_weights']));rows=c.execute('SELECT * FROM writing_rounds WHERE submission_id=? ORDER BY round_no',(sid,)).fetchall()
-    scores={r['round_no']:r['teacher_score'] for r in rows if r['teacher_score'] is not None and (not public or r['grade_published'] or row['published'])}
+    rows=c.execute('SELECT round_no,teacher_score,grade_published FROM writing_rounds WHERE submission_id=? ORDER BY round_no',(sid,)).fetchall()
+    return summarize(json.loads(row['round_weights']),rows,row['published'],public)
+
+def summarize(round_weights,rows,published,public=False):
+    ww=weights(round_weights)
+    scores={r['round_no']:r['teacher_score'] for r in rows if r['teacher_score'] is not None and (not public or r['grade_published'] or published)}
     missing=[n for n,w in enumerate(ww,1) if w>0 and n not in scores]
     total=round(sum(scores.get(n,0)*w/100 for n,w in enumerate(ww,1)),2) if not missing and len(rows)==4 else None
-    if public and not row['published']:total=None
+    if public and not published:total=None
     return {'weights':ww,'total':total,'missing':missing,'completed_rounds':len(rows),'confirmed_rounds':len(scores)}
 
 class RoundGrade(BaseModel):

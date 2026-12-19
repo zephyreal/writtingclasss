@@ -14,6 +14,33 @@ def reviewed(t,s,aid,n=1):
     d=detail(s,aid);sid=d['submission_id'];assert a.run_review(sid)
     return sid,detail(s,aid)['rounds'][-1]['id']
 
+def test_roster_queries_stay_bounded_and_do_not_load_preview_text(setup):
+    t,s,other,aid,calls=setup
+    _,rid=reviewed(t,s,aid)
+    reviewed(t,other,aid)
+    clear_uncertain(t,rid)
+    with a.db() as c:
+        statements=[]
+        c.set_trace_callback(statements.append)
+        roster=studio.cohort(c,aid)
+        c.set_trace_callback(None)
+    assert len(statements)==4
+    assert not any('source_json' in x or 'SELECT * FROM writing_rounds' in x for x in statements)
+    by_id={r['id']:r for r in roster['students']}
+    assert by_id[s.get('/api/me').json()['id']]['needs_review']==0
+    assert by_id[other.get('/api/me').json()['id']]['needs_review']==1
+
+def test_cohort_returns_explicit_return_state(setup):
+    t,s,other,aid,calls=setup
+    assert upload(s,aid,1).status_code==200
+    sid=detail(s,aid)['submission_id']
+    with a.db() as c:
+        c.execute("UPDATE submissions SET returned=1,status='需要修改' WHERE id=?",(sid,))
+        roster=studio.cohort(c,aid)
+    by_id={r['id']:r for r in roster['students']}
+    assert by_id[s.get('/api/me').json()['id']]['returned'] is True
+    assert by_id[other.get('/api/me').json()['id']]['returned'] is False
+
 
 def clear_uncertain(t,rid):
     assert t.post(f'/api/teacher/writing/rounds/{rid}/issue-review',json={'issue_id':f'r{round_no(rid)}-i2','decision':'dismissed','reason':'原文不存在该处证据，驳回意见'}).status_code==200

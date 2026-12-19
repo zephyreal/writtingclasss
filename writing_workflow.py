@@ -6,7 +6,7 @@ import httpx
 from contextlib import ExitStack
 from urllib.parse import urlparse
 from review_pipeline import AIRequestError, AIResponseError, DocumentLimit
-from review_pipeline import preflight, return_oversize, check_limits, word_body, check_explicit_breaks
+from review_pipeline import preflight, return_oversize, check_limits, read_document_text
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +46,7 @@ def migrate(c):
       created TEXT NOT NULL,review_json TEXT,shared INTEGER NOT NULL DEFAULT 0,
       assignment_snapshot TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',
       UNIQUE(assignment_id,user_id,round_no));
+    CREATE INDEX IF NOT EXISTS writing_by_submission ON writing_rounds(submission_id,round_no);
     CREATE TABLE IF NOT EXISTS writing_method_cards(
       assignment_id INTEGER,user_id INTEGER,reminders TEXT NOT NULL,confirmed TEXT NOT NULL,
       PRIMARY KEY(assignment_id,user_id));
@@ -143,21 +144,8 @@ def resume_failed_rounds():
 class NoReadableText(ValueError):pass
 
 def text_document(path):
-    if Path(path).suffix.lower()=='.docx':
-        body,chars=word_body(path)
-        check_explicit_breaks(body)
-        text='\n'.join(p.text or '' for p in body.xpath('.//w:p'))
-        pages=[]
-    else:
-        from pypdf import PdfReader
-        reader=PdfReader(path)
-        if reader.is_encrypted:raise ValueError('加密文档')
-        check_limits(pages=len(reader.pages))
-        pages=[{'page_no':i,'text':p.extract_text() or ''} for i,p in enumerate(reader.pages,1)]
-        text='\n'.join(p['text'] for p in pages)
-        chars=len(text.replace('\n','').replace('\r',''))
-        check_limits(chars=chars)
-    document={'text':text,'pages':pages,'char_count':chars,'warnings':[TEXT_NOTE],'complete':True}
+    document=read_document_text(path)
+    document['warnings']=[TEXT_NOTE]
     check_text(document)
     return document
 
@@ -257,6 +245,21 @@ def assignment(c,aid):
 
 def rows_for(c,aid,uid):
     return c.execute('SELECT * FROM writing_rounds WHERE assignment_id=? AND user_id=? ORDER BY round_no',(aid,uid)).fetchall()
+
+def reviewed_issues(c,round_ids):
+    handled=set()
+    for start in range(0,len(round_ids),500):
+        ids=round_ids[start:start+500]
+        marks=','.join('?' for _ in ids)
+        handled.update((r['round_id'],r['issue_id']) for r in c.execute(
+            f'SELECT round_id,issue_id FROM writing_issue_reviews WHERE round_id IN ({marks})',ids))
+    return handled
+
+def unverified(row,handled):
+    if not row['review_json']:return
+    for issue in json.loads(row['review_json']).get('issues',[]):
+        if issue.get('needs_review') and not issue.get('dismissed') and (row['id'],issue['id']) not in handled:
+            yield issue
 
 def review_for(c,row):
     review=json.loads(row['review_json']) if row['review_json'] else None
@@ -391,11 +394,12 @@ def register(app,env):
     @app.get('/api/teacher/writing/issues')
     def pending_issues(u=Depends(teacher)):
         with db() as c:
-            rows=c.execute("SELECT w.*,u.name,u.student_no,a.title FROM writing_rounds w JOIN users u ON u.id=w.user_id JOIN assignments a ON a.id=w.assignment_id WHERE a.deleted_at='' AND u.deleted_at='' AND w.review_json IS NOT NULL ORDER BY w.id DESC LIMIT 500").fetchall()
+            rows=c.execute("SELECT w.id,w.round_no,w.review_json,u.name,u.student_no,a.title FROM writing_rounds w JOIN users u ON u.id=w.user_id JOIN assignments a ON a.id=w.assignment_id WHERE a.deleted_at='' AND u.deleted_at='' AND w.review_json IS NOT NULL ORDER BY w.id DESC LIMIT 500").fetchall()
+            handled=reviewed_issues(c,[row['id'] for row in rows])
             result=[]
             for row in rows:
-                for issue in review_for(c,row).get('issues',[]):
-                    if issue.get('needs_review') and not issue.get('dismissed'):result.append({'round_id':row['id'],'round_no':row['round_no'],'name':row['name'],'student_no':row['student_no'],'title':row['title'],'issue':issue})
+                for issue in unverified(row,handled):
+                    result.append({'round_id':row['id'],'round_no':row['round_no'],'name':row['name'],'student_no':row['student_no'],'title':row['title'],'issue':issue})
             return {'issues':result,'rounds_scanned':len(rows),'scan_limit':500}
 
     def record_decision(c,row,issue_id,decision,reason,uid):

@@ -62,6 +62,7 @@ def gated_course(path):
     if path=='/courses/design/vehicle/entry.js':return None
     if path.startswith('/api/arena/worker/'):return None  # Dedicated scoped bearer credentials, never browser sessions.
     if path=='/api/arena' or path.startswith('/api/arena/'):return 'design'
+    if path=='/api/plc' or path.startswith('/api/plc/'):return 'design'
     if path.startswith('/api/english'):return 'english'
     if path.startswith('/courses/design/'):return 'design'
     if any(path==p or path.startswith(p+'/') for p in ('/api/chapters','/api/materials','/api/progress','/api/practice','/api/profile','/api/assignments','/api/submissions','/api/writing')):return 'writing'

@@ -101,18 +101,22 @@ async function practiceManageStudent(uid){
  document.querySelectorAll('[data-delete-practice]').forEach(b=>b.onclick=()=>managementForm('delete',b.dataset.deletePractice));$('#practice-reset').onclick=()=>managementForm('reset');
 }
 views.practice=async()=>user.role==='teacher'?practiceTeacherView():practiceStudentView();
-const practiceStudentsBase=views.students;
-views.students=async()=>{
- const v=await practiceStudentsBase();v.html=v.html.replace(/(<button class="text-btn" data-profile="(\d+)">)/g,'<button class="text-btn" data-student-practice="$2">练习记录</button>　$1');
- const baseBind=v.bind;v.bind=()=>{baseBind?.();document.querySelectorAll('[data-student-practice]').forEach(b=>b.onclick=busy(()=>practiceManageStudent(b.dataset.studentPractice)))};return v;
-};
 views.overview=async()=>{
  const [chapters,p,assignments]=await Promise.all([api('/chapters'),api('/practice/session'),api('/assignments')]);const s=p.summary;
  return {html:heading('学习概览','把反馈带回下一次写作。')+`<div class="hero"><div><span class="eyebrow">RESEARCH WRITING</span><h2>${esc(user.name)}，继续你的写作练习。</h2><p>从练习到论文修改，一步一步把方法用起来。</p><button class="primary" id="startPractice">${user.role==='teacher'?'查看练习记录':'开始30题练习'} →</button></div><div class="hero-mark">Aa</div></div><div class="stats"><div class="stat"><span>课程单元</span><strong>8<small> / 640道练习题</small></strong></div><div class="stat"><span>已完成练习</span><strong>${s.rounds}<small>轮</small></strong><small>整轮完成才记录</small></div><div class="stat"><span>课程作业</span><strong>${assignments.length}<small>项</small></strong><small>按要求上传，逐轮修改</small></div></div><div class="section-title"><h3>课程路径</h3><button class="text-btn" id="allCourse">查看课件 →</button></div><div class="grid">${chapters.map(c=>`<article class="card"><span class="unit">UNIT ${String(c.id).padStart(2,'0')}</span><h3>${esc(c.title)}</h3><p>${esc(c.objective)}</p></article>`).join('')}</div>`,bind(){$('#startPractice').onclick=()=>show('practice');$('#allCourse').onclick=()=>show('course')}};
 };
+function writingGradeCard(a){
+ const submission=a.submission;
+ const total=submission?.published?`<b>${esc(submission.score)} / 100</b><p class="prewrap">${esc(submission.feedback)}</p>`:`<p>${submission?'待教师发布':'尚未提交'}</p>`;
+ const rounds=a.workflow?`<h4>分轮成绩</h4>${(a.round_weights||[25,25,25,25]).map((weight,i)=>{
+  const row=a.round_scores?.find(r=>r.round_no===i+1);
+  return `<div class="round-score"><span>第${i+1}轮 · 权重${esc(weight)}%</span><span>${row?esc(row.score??'待确认'):'尚未提交'}</span></div>`;
+ }).join('')}`:'';
+ return `<article class="card"><h3>${esc(a.title)}</h3>${total}${rounds}</article>`;
+}
 views.grades=async()=>{
  const [d,p,assignments]=await Promise.all([api('/practice/session'),api('/progress'),api('/assignments')]);const s=d.summary;
- return {html:heading('练习记录与作业成绩','练习用于改进；论文成绩以教师发布为准。')+`<div class="stats"><div class="stat"><span>已完成练习</span><strong>${s.rounds}<small>轮</small></strong></div><div class="stat"><span>最近一轮正确</span><strong>${s.latest?s.latest.correct:'—'}<small> / 30</small></strong></div><div class="stat"><span>已发布作业成绩</span><strong>${assignments.filter(a=>a.submission?.published).length}<small>项</small></strong></div></div><div class="card"><h3>练习记录</h3><p class="muted">每轮题目会调整，正确率用于反馈，不用于学生排名。</p>${d.records.map(r=>`<button class="text-btn" data-grade-practice="${r.id}">${esc(practiceDate(r.completed))} · ${r.correct}/30 · 查看反馈 →</button><br>`).join('')||'<p>完成全部30题后会显示在这里。</p>'}</div>${p.done?`<details class="card"><summary>保留的旧版24题成绩</summary><p>已完成${p.done}/${p.total}题 · 原成绩${p.score}/100</p></details>`:''}<div class="section-title"><h3>作业成绩</h3></div><div class="stack">${assignments.map(a=>`<article class="card"><h3>${esc(a.title)}</h3>${a.submission?.published?`<b>${a.submission.score} / 100</b><p class="prewrap">${esc(a.submission.feedback)}</p>`:`<p>${a.submission?'待教师发布':'尚未提交'}</p>`}</article>`).join('')}</div>`,bind(){document.querySelectorAll('[data-grade-practice]').forEach(b=>b.onclick=busy(async()=>modal('练习反馈',practiceReviewHtml(await api('/practice/records/'+b.dataset.gradePractice)))))} };
+ return {html:heading('练习记录与作业成绩','练习用于改进；论文成绩以教师发布为准。')+`<div class="stats"><div class="stat"><span>已完成练习</span><strong>${s.rounds}<small>轮</small></strong></div><div class="stat"><span>最近一轮正确</span><strong>${s.latest?s.latest.correct:'—'}<small> / 30</small></strong></div><div class="stat"><span>已发布作业成绩</span><strong>${assignments.filter(a=>a.submission?.published).length}<small>项</small></strong></div></div><div class="card"><h3>练习记录</h3><p class="muted">每轮题目会调整，正确率用于反馈，不用于学生排名。</p>${d.records.map(r=>`<button class="text-btn" data-grade-practice="${r.id}">${esc(practiceDate(r.completed))} · ${r.correct}/30 · 查看反馈 →</button><br>`).join('')||'<p>完成全部30题后会显示在这里。</p>'}</div>${p.done?`<details class="card"><summary>保留的旧版24题成绩</summary><p>已完成${p.done}/${p.total}题 · 原成绩${p.score}/100</p></details>`:''}<div class="section-title"><h3>作业成绩</h3></div><div class="stack">${assignments.map(writingGradeCard).join('')}</div>`,bind(){document.querySelectorAll('[data-grade-practice]').forEach(b=>b.onclick=busy(async()=>modal('练习反馈',practiceReviewHtml(await api('/practice/records/'+b.dataset.gradePractice)))))} };
 };
 const practiceProfileBase=profileHTML;
 profileHTML=function(p,privateView=false){

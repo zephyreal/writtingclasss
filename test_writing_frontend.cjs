@@ -2,11 +2,22 @@ const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert');
 let formValues={};const nodes=new Map(),clicks=[];function node(s){if(!nodes.has(s))nodes.set(s,{textContent:'',innerHTML:'',hidden:false,value:'',style:{},listeners:{},addEventListener(k,f){this.listeners[k]=f},showModal(){},close(){}});return nodes.get(s)}
 const ctx=vm.createContext({document:{querySelector:node,querySelectorAll:()=>[],addEventListener:(name,fn)=>{if(name==='click')clicks.push(fn)}},fetch:async()=>({ok:false,status:401,json:async()=>({})}),setTimeout,clearTimeout,console,FormData:class{get(k){return formValues[k]}},confirm:()=>false});
 for(const file of ['app.js','english.js','teacher-writing.js','writing-workflow.js'])vm.runInContext(fs.readFileSync(__dirname+'/static/'+file,'utf8'),ctx);
+// A cached course-admin.js assigns this global before showing the grading form.
+vm.runInContext("'use strict';openWritingReview=async function(sid){return sid}",ctx);
 ctx.assignment={id:2,title:'研究问题 <script>',instructions:'科研写作',workflow:1,deadline:'',rubric:[]};
 vm.runInContext("user={role:'student'};api=async()=>[assignment]",ctx);
 (async()=>{
  let result=await vm.runInContext('views.assignments()',ctx);
  assert(result.html.includes('开始第一步')&&result.html.includes('&lt;script&gt;'));
+ const single={id:4,title:'单次作业',instructions:'摘要',workflow:0,deadline:'',rubric:[]};
+ for(const assignments of [[single],[single,ctx.assignment],[ctx.assignment],[]]){
+  ctx.assignmentReads=0;ctx.assignmentList=assignments;
+  vm.runInContext("api=async path=>{if(path!=='/assignments')throw Error(path);assignmentReads++;return assignmentList}",ctx);
+  result=await vm.runInContext('views.assignments()',ctx);
+  assert.strictEqual(ctx.assignmentReads,1);
+  assert.strictEqual(result.html.includes('单次作业'),assignments.includes(single));
+  assert.strictEqual(result.html.includes('开始第一步'),assignments.includes(ctx.assignment));
+ }
  ctx.data={assignment:ctx.assignment,stages:[1,2,3,4].map(n=>({title:'阶段'+n,goal:'目标',items:['要求']})),rounds:[],can_submit:true,surveys:[],briefings:[]};
  vm.runInContext('api=async()=>data',ctx);await vm.runInContext('openWriting(2)',ctx);
  assert(node('#content').innerHTML.includes('确认提交第 1 轮')&&node('#content').innerHTML.includes('30秒写作信心自评'));
@@ -33,8 +44,11 @@ vm.runInContext("user={role:'student'};api=async()=>[assignment]",ctx);
  assert(result.html.includes('第1轮讲评')&&result.html.includes('第4轮讲评')&&result.html.includes('data-delete-assignment=')&&result.html.includes('已删除作业'));
  let prevented=false;for(const handler of clicks)await handler({target:{closest:()=>null},preventDefault(){prevented=true}});assert(!prevented,'普通链接点击不可被删除处理器阻止');
  ctx.pending=[1,2].map(i=>({round_id:i,name:'学生'+i,round_no:1,title:'作业',issue:{id:'r1-i2',problem:'<问题>'}}));
- vm.runInContext("api=async url=>url.endsWith('/issues')?{issues:pending}:url.endsWith('/review-jobs')?{counts:{},jobs:[]}:[]",ctx);
- const queue=await vm.runInContext('views.review()',ctx);
+ ctx.reviewCalls=[];
+ vm.runInContext("api=async url=>{reviewCalls.push(url);return url.endsWith('/issues')?{issues:pending}:url.endsWith('/review-jobs')?{counts:{},jobs:[]}:[]}",ctx);
+ const loading=vm.runInContext('views.review()',ctx);
+ assert.deepStrictEqual(ctx.reviewCalls.slice().sort(),['/assignments','/teacher/review-jobs','/teacher/submissions','/teacher/writing/issues']);
+ const queue=await loading;
  assert(queue.html.includes('全选当前列表')&&queue.html.includes('&lt;问题&gt;'));
  const boxes=[0,1].map(i=>({dataset:{pickIssue:String(i)},checked:false}));
  ctx.document.querySelectorAll=selector=>selector==='[data-pick-issue]'?boxes:[];
