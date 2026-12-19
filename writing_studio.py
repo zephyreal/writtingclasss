@@ -115,12 +115,12 @@ def cohort(c,aid):
     import writing_workflow as w
     a=w.assignment(c,aid)
     students=c.execute("""SELECT u.id,u.name,u.student_no,m.ppt_presented,m.ppt_date,m.ppt_topic,
-            s.id submission_id,s.status,s.published FROM users u
+            s.id submission_id,s.status,s.published,s.returned FROM users u
             JOIN course_memberships m ON m.user_id=u.id AND m.course_id='writing' AND m.active=1
             LEFT JOIN submissions s ON s.assignment_id=? AND s.user_id=u.id
             WHERE u.role='student' AND u.deleted_at='' ORDER BY u.student_no LIMIT 1001""",(aid,)).fetchall()
     if len(students)>1000:raise HTTPException(409,'班级人数超过当前清单上限，请先分课程管理')
-    roster={s['id']:dict(s,rounds=[],needs_review=0,published=bool(s['published']),status=s['status'] or '尚未提交') for s in students}
+    roster={s['id']:dict(s,rounds=[],needs_review=0,published=bool(s['published']),returned=bool(s['returned']),status=s['status'] or '尚未提交') for s in students}
     handled={tuple(row) for row in c.execute('''SELECT i.round_id,i.issue_id FROM writing_issue_reviews i
         JOIN writing_rounds w ON w.id=i.round_id WHERE w.assignment_id=?''',(aid,))}
     # Stream one review at a time, never loading the manuscript previews into the roster.
